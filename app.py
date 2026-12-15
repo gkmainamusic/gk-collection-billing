@@ -11,7 +11,7 @@ from streamlit_gsheets import GSheetsConnection
 try:
     from reportlab.lib.pagesizes import A4
     from reportlab.lib import colors
-    from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer, Image as RLImage
+    from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer, Image as RLImage, PageBreak
     from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
     HAS_REPORTLAB = True
 except ImportError:
@@ -275,7 +275,7 @@ def build_pdl_invoice_pdf(data):
     doc.build(elements)
     return buf.getvalue()
 
-# --- HELPER 2: MONTHLY RENT SELF-INVOICE (RCM u/s 31(3)(f)) HTML & PDF ---
+# --- HELPER 2: MONTHLY RENT SELF-INVOICE (u/s 31(3)(f)) + PAYMENT VOUCHER (u/s 31(3)(g)) HTML & PDF ---
 def build_rent_self_invoice_html(data):
     sig_html = (
         f'<img src="data:image/png;base64,{data["sig_b64"]}" style="max-height:55px; margin:6px 0;" /><br>'
@@ -295,19 +295,33 @@ def build_rent_self_invoice_html(data):
             <td class="right">{data['elec_amt']:,.2f}</td>
         </tr>
         """
+    elec_voucher_row = ""
+    if data["elec_amt"] > 0:
+        elec_voucher_row = f"""
+        <tr>
+            <td style="font-weight:700; width:35%;">Electricity / Utility Paid (Exempt)</td>
+            <td>₹{data['elec_amt']:,.2f}</td>
+        </tr>
+        """
+    total_paid_landlord = data["rent_amt"] + data["elec_amt"]
+    txn_display = data.get("txn_id") or "N/A"
+    voucher_no = data.get("voucher_no") or "PV/26-27/001"
+
     return f"""
     <!DOCTYPE html>
     <html>
     <head>
         <meta charset="utf-8">
-        <title>Self Invoice (RCM) - {data['inv_no']}</title>
+        <title>RCM Self-Invoice &amp; Payment Voucher - {data['inv_no']}</title>
         <style>
             body {{ font-family: Arial, sans-serif; color: #111827; margin: 0; padding: 24px; background: #ffffff; }}
-            .inv-box {{ max-width: 800px; margin: auto; border: 1.5px solid #1e293b; padding: 24px; }}
+            .inv-box {{ max-width: 800px; margin: 0 auto 24px auto; border: 1.5px solid #1e293b; padding: 24px; }}
+            .page-break {{ page-break-before: always; }}
             .header {{ display: flex; justify-content: space-between; border-bottom: 2px solid #1e293b; padding-bottom: 12px; margin-bottom: 14px; }}
             .title {{ font-size: 20px; font-weight: 800; color: #1e293b; }}
             .sub {{ font-size: 12px; color: #475569; margin-top: 3px; }}
             .rcm-badge {{ background: #fef3c7; color: #92400e; border: 1px solid #f59e0b; padding: 4px 10px; font-size: 11px; font-weight: 700; border-radius: 4px; display: inline-block; margin-top: 6px; }}
+            .pv-badge {{ background: #eef2ff; color: #3730a3; border: 1px solid #6366f1; padding: 4px 10px; font-size: 11px; font-weight: 700; border-radius: 4px; display: inline-block; margin-top: 6px; }}
             .grid2 {{ display: flex; justify-content: space-between; gap: 20px; margin-bottom: 16px; font-size: 12.5px; }}
             .box {{ width: 48%; border: 1px solid #cbd5e1; padding: 10px 12px; border-radius: 4px; }}
             .box h4 {{ margin: 0 0 6px 0; font-size: 11.5px; text-transform: uppercase; color: #4f46e5; border-bottom: 1px solid #e2e8f0; padding-bottom: 4px; }}
@@ -318,14 +332,15 @@ def build_rent_self_invoice_html(data):
             .tot-row td {{ font-weight: 800; background: #f8fafc; font-size: 13px; }}
             .footer {{ display: flex; justify-content: space-between; margin-top: 26px; font-size: 12px; }}
             .sig {{ text-align: right; }}
-            @media print {{ body {{ padding: 0; }} .inv-box {{ border: 1.5px solid #000; }} }}
+            @media print {{ body {{ padding: 0; }} .inv-box {{ border: 1.5px solid #000; margin-bottom: 0; }} }}
         </style>
     </head>
     <body>
+        <!-- PAGE 1: RCM SELF-INVOICE (u/s 31(3)(f)) -->
         <div class="inv-box">
             <div class="header">
                 <div>
-                    <div class="title">SELF-INVOICE (RCM)</div>
+                    <div class="title">TAX INVOICE (SELF-INVOICE UNDER RCM)</div>
                     <div class="sub">Issued under Section 31(3)(f) of the CGST Act, 2017</div>
                     <div class="rcm-badge">TAX PAYABLE UNDER REVERSE CHARGE: YES (18% GST)</div>
                 </div>
@@ -363,22 +378,22 @@ def build_rent_self_invoice_html(data):
                         <th class="right" style="width:13%;">Taxable (₹)</th>
                         <th class="right" style="width:12%;">CGST 9% (₹)</th>
                         <th class="right" style="width:12%;">SGST 9% (₹)</th>
-                        <th class="right" style="width:13%;">Total (₹)</th>
+                        <th class="right" style="width:13%;">Total GST (₹)</th>
                     </tr>
                 </thead>
                 <tbody>
                     <tr>
                         <td>1</td>
-                        <td>Renting of Commercial / Business Premises for {data['rent_period']}</td>
+                        <td>Commercial Office Rent ({data['rent_period']})</td>
                         <td>997212</td>
                         <td class="right">{data['rent_amt']:,.2f}</td>
                         <td class="right">{data['cgst']:,.2f}</td>
                         <td class="right">{data['sgst']:,.2f}</td>
-                        <td class="right">{data['rent_amt'] + data['total_rcm']:,.2f}</td>
+                        <td class="right">{data['total_rcm']:,.2f}</td>
                     </tr>
                     {elec_row}
                     <tr class="tot-row">
-                        <td colspan="3" class="right">Total Rent Paid to Landlord: ₹{data['rent_amt'] + data['elec_amt']:,.2f} | Total RCM Tax Payable to Govt:</td>
+                        <td colspan="3" class="right">Payable to Landlord: ₹{total_paid_landlord:,.2f} | RCM Tax Payable to Govt:</td>
                         <td class="right">₹{data['rent_amt']:,.2f}</td>
                         <td class="right">₹{data['cgst']:,.2f}</td>
                         <td class="right">₹{data['sgst']:,.2f}</td>
@@ -388,13 +403,91 @@ def build_rent_self_invoice_html(data):
             </table>
 
             <div style="margin-top:12px; font-size:11.5px; color:#475569;">
-                <b>GSTR-3B Compliance Note:</b> Report Taxable Value ₹{data['rent_amt']:,.2f}, CGST ₹{data['cgst']:,.2f}, SGST ₹{data['sgst']:,.2f} in <b>Table 3.1(d)</b> (Payable to Govt via Challan) and claim eligible ITC of ₹{data['total_rcm']:,.2f} in <b>Table 4(A)(3)</b>.
+                <b>GSTR-3B Compliance Note:</b> Tax is payable on Reverse Charge basis by the Recipient (Not to be reported in GSTR-1). Report Taxable Value ₹{data['rent_amt']:,.2f}, CGST ₹{data['cgst']:,.2f}, SGST ₹{data['sgst']:,.2f} in <b>Table 3.1(d)</b> and claim eligible ITC of ₹{data['total_rcm']:,.2f} in <b>Table 4(A)(3)</b>.
             </div>
 
             <div class="footer">
                 <div>
                     <b>Internal Record Copy</b><br>
-                    Retain for GST records & ITC verification.
+                    Retain for GST records &amp; ITC verification.<br>
+                    Linked Payment Voucher: <b>{voucher_no}</b>
+                </div>
+                <div class="sig">
+                    <b>For {data['buyer_name']}</b><br>
+                    {sig_html}
+                    __________________________<br>
+                    Authorised Signatory (Golap Gogoi)
+                </div>
+            </div>
+        </div>
+
+        <!-- PAGE 2: PAYMENT VOUCHER (u/s 31(3)(g)) -->
+        <div class="inv-box page-break">
+            <div class="header">
+                <div>
+                    <div class="title">PAYMENT VOUCHER (RCM)</div>
+                    <div class="sub">Issued under Section 31(3)(g) of the CGST Act, 2017</div>
+                    <div class="pv-badge">UNREGISTERED SUPPLIER RENT PAYMENT RECORD</div>
+                </div>
+                <div style="text-align:right;">
+                    <div class="sub"><b>Voucher No:</b> {voucher_no}</div>
+                    <div class="sub"><b>Payment Date:</b> {data['inv_date']}</div>
+                    <div class="sub"><b>Ref. Self-Invoice:</b> {data['inv_no']}</div>
+                </div>
+            </div>
+
+            <div style="font-size:12.5px; margin-bottom:14px;">
+                <b>Issuer (Recipient):</b> {data['buyer_name']} (Prop: Golap Gogoi) | <b>GSTIN:</b> {data['buyer_gstin']} | <b>State:</b> Assam (18)<br>
+                <span style="color:#475569;">{data['buyer_addr']}</span>
+            </div>
+
+            <table>
+                <tbody>
+                    <tr>
+                        <td style="font-weight:700; width:35%;">Paid To (Supplier)</td>
+                        <td><b>{data['landlord_name']}</b></td>
+                    </tr>
+                    <tr>
+                        <td style="font-weight:700;">Supplier Address</td>
+                        <td>{data['landlord_addr']}</td>
+                    </tr>
+                    <tr>
+                        <td style="font-weight:700;">Supplier GSTIN</td>
+                        <td>Unregistered</td>
+                    </tr>
+                    <tr>
+                        <td style="font-weight:700;">Particulars</td>
+                        <td>Monthly Office Rent for {data['rent_period']} (SAC: 997212)</td>
+                    </tr>
+                    <tr>
+                        <td style="font-weight:700;">Rent Amount Paid to Supplier</td>
+                        <td><b>₹{data['rent_amt']:,.2f}</b></td>
+                    </tr>
+                    {elec_voucher_row}
+                    <tr>
+                        <td style="font-weight:700;">Total Amount Paid to Supplier</td>
+                        <td><b>₹{total_paid_landlord:,.2f}</b></td>
+                    </tr>
+                    <tr>
+                        <td style="font-weight:700;">Payment Mode</td>
+                        <td>{data['pay_mode']}</td>
+                    </tr>
+                    <tr>
+                        <td style="font-weight:700;">Transaction ID / UTR</td>
+                        <td>{txn_display}</td>
+                    </tr>
+                    <tr>
+                        <td style="font-weight:700;">RCM GST Liability (Payable to Govt)</td>
+                        <td><b>₹{data['total_rcm']:,.2f}</b> (CGST 9%: ₹{data['cgst']:,.2f} + SGST 9%: ₹{data['sgst']:,.2f})</td>
+                    </tr>
+                </tbody>
+            </table>
+
+            <div class="footer">
+                <div>
+                    <b>Declaration:</b><br>
+                    Payment made to unregistered supplier under Reverse Charge.<br>
+                    No landlord signature is required u/s 31(3)(g).
                 </div>
                 <div class="sig">
                     <b>For {data['buyer_name']}</b><br>
@@ -417,9 +510,16 @@ def build_rent_self_invoice_pdf(data):
     normal = ParagraphStyle("RN", parent=styles["Normal"], fontSize=9.5, leading=13)
     bold_r = ParagraphStyle("RBR", parent=styles["Normal"], fontSize=10, alignment=2)
 
+    voucher_no = data.get("voucher_no") or "PV/26-27/001"
+    txn_display = data.get("txn_id") or "N/A"
+    total_paid_landlord = data["rent_amt"] + data["elec_amt"]
+
+    # ==========================================
+    # PAGE 1: RCM SELF-INVOICE (u/s 31(3)(f))
+    # ==========================================
     hdr = [
         [
-            Paragraph("<b><font size=14>SELF-INVOICE (RCM)</font></b><br/>Issued u/s 31(3)(f) of CGST Act, 2017<br/><b>Tax Payable under Reverse Charge: YES (18%)</b>", normal),
+            Paragraph("<b><font size=13>TAX INVOICE (SELF-INVOICE UNDER RCM)</font></b><br/>Issued u/s 31(3)(f) of CGST Act, 2017<br/><b>Tax Payable under Reverse Charge: YES (18%)</b>", normal),
             Paragraph(f"<b>Self-Invoice No:</b> {data['inv_no']}<br/><b>Date:</b> {data['inv_date']}<br/><b>Period:</b> {data['rent_period']}<br/><b>Mode:</b> {data['pay_mode']}", bold_r)
         ]
     ]
@@ -440,11 +540,11 @@ def build_rent_self_invoice_pdf(data):
 
     rows = [
         ["S.No", "Description of Service", "SAC", "Taxable (Rs.)", "CGST 9%", "SGST 9%", "RCM Tax (Rs.)"],
-        ["1", Paragraph(f"Commercial / Business Premises Rent ({data['rent_period']})", normal), "997212", f"{data['rent_amt']:,.2f}", f"{data['cgst']:,.2f}", f"{data['sgst']:,.2f}", f"{data['total_rcm']:,.2f}"]
+        ["1", Paragraph(f"Commercial Office Rent ({data['rent_period']})", normal), "997212", f"{data['rent_amt']:,.2f}", f"{data['cgst']:,.2f}", f"{data['sgst']:,.2f}", f"{data['total_rcm']:,.2f}"]
     ]
     if data["elec_amt"] > 0:
         rows.append(["2", Paragraph("Electricity / Utility Charges (Exempt from GST)", normal), "-", f"{data['elec_amt']:,.2f}", "0.00", "0.00", "0.00"])
-    rows.append(["", "Total Payable to Govt (RCM) / Claimable ITC", "", f"{data['rent_amt']:,.2f}", f"{data['cgst']:,.2f}", f"{data['sgst']:,.2f}", f"Rs. {data['total_rcm']:,.2f}"])
+    rows.append(["", "Total RCM Payable to Govt / Claimable ITC", "", f"{data['rent_amt']:,.2f}", f"{data['cgst']:,.2f}", f"{data['sgst']:,.2f}", f"Rs. {data['total_rcm']:,.2f}"])
 
     t_items = Table(rows, colWidths=[32, 200, 48, 65, 58, 58, 69])
     t_items.setStyle(TableStyle([
@@ -458,13 +558,70 @@ def build_rent_self_invoice_pdf(data):
     ]))
     elements.append(t_items)
     elements.append(Spacer(1, 14))
-    elements.append(Paragraph(f"<b>GSTR-3B Note:</b> Enter Taxable Rs.{data['rent_amt']:,.2f}, CGST Rs.{data['cgst']:,.2f}, SGST Rs.{data['sgst']:,.2f} in Table 3.1(d) & claim ITC of Rs.{data['total_rcm']:,.2f} in Table 4(A)(3).", normal))
-    elements.append(Spacer(1, 20))
+    elements.append(Paragraph(f"<b>Amount Payable to Landlord:</b> Rs. {total_paid_landlord:,.2f} &nbsp;|&nbsp; <b>Ref. Payment Voucher:</b> {voucher_no}", normal))
+    elements.append(Spacer(1, 6))
+    elements.append(Paragraph(f"<b>GSTR-3B Note:</b> Not to be reported in GSTR-1. Enter Taxable Rs.{data['rent_amt']:,.2f}, CGST Rs.{data['cgst']:,.2f}, SGST Rs.{data['sgst']:,.2f} in Table 3.1(d) &amp; claim ITC of Rs.{data['total_rcm']:,.2f} in Table 4(A)(3).", normal))
+    elements.append(Spacer(1, 22))
     elements.append(Paragraph(f"<b>For {data['buyer_name']}</b>", bold_r))
     if data.get("sig_bytes"):
         sig_img = RLImage(io.BytesIO(data["sig_bytes"]), width=110, height=42)
         sig_img.hAlign = "RIGHT"
         elements.append(sig_img)
+    else:
+        elements.append(Spacer(1, 30))
+    elements.append(Paragraph("Authorised Signatory (Golap Gogoi)", bold_r))
+
+    # ==========================================
+    # PAGE 2: PAYMENT VOUCHER (u/s 31(3)(g))
+    # ==========================================
+    elements.append(PageBreak())
+
+    pv_hdr = [
+        [
+            Paragraph("<b><font size=14>PAYMENT VOUCHER (RCM)</font></b><br/>Issued under Section 31(3)(g) of the CGST Act, 2017", normal),
+            Paragraph(f"<b>Voucher No:</b> {voucher_no}<br/><b>Payment Date:</b> {data['inv_date']}<br/><b>Ref. Self-Invoice:</b> {data['inv_no']}", bold_r)
+        ]
+    ]
+    t_pv_hdr = Table(pv_hdr, colWidths=[310, 220])
+    t_pv_hdr.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("LINEBELOW", (0, 0), (-1, 0), 1.2, colors.HexColor("#1e293b")), ("BOTTOMPADDING", (0, 0), (-1, 0), 10)]))
+    elements.append(t_pv_hdr)
+    elements.append(Spacer(1, 12))
+
+    elements.append(Paragraph(f"<b>{data['buyer_name']}</b> (Prop: Golap Gogoi)<br/>{data['buyer_addr']}<br/><b>GSTIN:</b> {data['buyer_gstin']} | State: Assam (18)", normal))
+    elements.append(Spacer(1, 14))
+
+    pv_rows = [
+        [Paragraph("<b>Paid To (Supplier)</b>", normal), Paragraph(str(data["landlord_name"]), normal)],
+        [Paragraph("<b>Supplier Address</b>", normal), Paragraph(str(data["landlord_addr"]), normal)],
+        [Paragraph("<b>Supplier GSTIN</b>", normal), Paragraph("Unregistered", normal)],
+        [Paragraph("<b>Particulars</b>", normal), Paragraph(f"Monthly Office Rent for {data['rent_period']} (SAC: 997212)", normal)],
+        [Paragraph("<b>Rent Amount Paid</b>", normal), Paragraph(f"Rs. {data['rent_amt']:,.2f}", normal)],
+    ]
+    if data["elec_amt"] > 0:
+        pv_rows.append([Paragraph("<b>Electricity Paid (Exempt)</b>", normal), Paragraph(f"Rs. {data['elec_amt']:,.2f}", normal)])
+    pv_rows.extend([
+        [Paragraph("<b>Total Paid to Supplier</b>", normal), Paragraph(f"<b>Rs. {total_paid_landlord:,.2f}</b>", normal)],
+        [Paragraph("<b>Payment Mode</b>", normal), Paragraph(str(data["pay_mode"]), normal)],
+        [Paragraph("<b>Transaction ID / UTR</b>", normal), Paragraph(str(txn_display), normal)],
+        [Paragraph("<b>RCM GST Liability</b>", normal), Paragraph(f"<b>Rs. {data['total_rcm']:,.2f}</b> (CGST 9%: Rs. {data['cgst']:,.2f} + SGST 9%: Rs. {data['sgst']:,.2f})", normal)],
+    ])
+
+    t_pv = Table(pv_rows, colWidths=[175, 355])
+    t_pv.setStyle(TableStyle([
+        ("GRID", (0, 0), (-1, -1), 0.5, colors.grey),
+        ("BACKGROUND", (0, 0), (0, -1), colors.HexColor("#f8fafc")),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("PADDING", (0, 0), (-1, -1), 7),
+    ]))
+    elements.append(t_pv)
+    elements.append(Spacer(1, 14))
+    elements.append(Paragraph("<b>Note:</b> Issued by Recipient for payment to unregistered supplier under Reverse Charge (u/s 31(3)(g)). Landlord signature is not required.", normal))
+    elements.append(Spacer(1, 22))
+    elements.append(Paragraph(f"<b>For {data['buyer_name']}</b>", bold_r))
+    if data.get("sig_bytes"):
+        sig_img2 = RLImage(io.BytesIO(data["sig_bytes"]), width=110, height=42)
+        sig_img2.hAlign = "RIGHT"
+        elements.append(sig_img2)
     else:
         elements.append(Spacer(1, 30))
     elements.append(Paragraph("Authorised Signatory (Golap Gogoi)", bold_r))
@@ -921,37 +1078,40 @@ home_state_code = st.session_state.user_gstin[:2] if len(st.session_state.user_g
 current_page = st.session_state.page
 
 # ==============================================================================
-# PAGE: MONTHLY RENT SELF-INVOICE (RCM u/s 31(3)(f))
+# PAGE: MONTHLY RENT SELF-INVOICE (RCM u/s 31(3)(f)) + PAYMENT VOUCHER (u/s 31(3)(g))
 # ==============================================================================
 if current_page == "Rent Self-Invoice":
-    st.markdown("## 🏠 Monthly Rent Self-Invoice (18% GST RCM)")
-    st.caption("Unregistered landlord ke rent par Section 31(3)(f) Self-Invoice banayein, Google Sheets (Purchases) mein save karein aur PDF record rakhein.")
+    st.markdown("## 🏠 Monthly Rent Self-Invoice & Payment Voucher (18% GST RCM)")
+    st.caption("Generate a combined 2-page PDF (Page 1: RCM Self-Invoice u/s 31(3)(f) + Page 2: Payment Voucher u/s 31(3)(g)) and save directly to Google Sheets (Purchases).")
 
     with st.container():
         st.markdown('<div class="invoice-card-wrapper">', unsafe_allow_html=True)
         rent_count = len(purch_df[purch_df["Category"].astype(str).str.contains("Rent", case=False, na=False)]) if not purch_df.empty else 0
-        default_rcm_no = f"SELF-RCM/26-27/{str(rent_count + 1).zfill(3)}"
+        default_rcm_no = f"RCM/26-27/{str(rent_count + 1).zfill(3)}"
+        default_pv_no = f"PV/26-27/{str(rent_count + 1).zfill(3)}"
 
-        r1, r2, r3 = st.columns(3)
+        r1, r2, r3, r4 = st.columns(4)
         r_inv_no = r1.text_input("Self-Invoice No. *", value=default_rcm_no)
-        r_inv_date = r2.date_input("Invoice Date *", value=date.today())
-        r_period = r3.text_input("Rent Month / Period *", value=date.today().strftime("%B %Y"))
+        r_voucher_no = r2.text_input("Payment Voucher No. *", value=default_pv_no)
+        r_inv_date = r3.date_input("Date *", value=date.today())
+        r_period = r4.text_input("Rent Month / Period *", value=date.today().strftime("%B %Y"))
 
-        r4, r5, r6 = st.columns(3)
-        r_landlord = r4.text_input("Landlord Name (Unregistered) *", value="House Owner (Guwahati)")
-        r_rent_amt = r5.number_input("Monthly Room Rent (₹) * (18% RCM)", min_value=0.0, value=7800.00, step=100.0)
-        r_elec_amt = r6.number_input("Electricity Bill (₹) (Exempt from GST)", min_value=0.0, value=1200.00, step=50.0)
+        r5, r6, r7 = st.columns(3)
+        r_landlord = r5.text_input("Landlord Name (Unregistered) *", value="", placeholder="Enter Landlord Name")
+        r_rent_amt = r6.number_input("Monthly Room Rent (₹) * (18% RCM)", min_value=0.0, value=1000.00, step=100.0)
+        r_elec_amt = r7.number_input("Electricity Bill (₹) (Optional - Exempt)", min_value=0.0, value=0.00, step=50.0)
 
-        r7, r8 = st.columns([6, 4])
-        r_landlord_addr = r7.text_input("Rented Premises Address *", value="Guwahati, Kamrup Metro, Assam")
-        r_pay_mode = r8.selectbox("Rent Payment Mode to Landlord", ["Cash", "UPI", "Bank Transfer"])
+        r8, r9, r10 = st.columns([4.5, 2.75, 2.75])
+        r_landlord_addr = r8.text_input("Rented Premises Address *", value="Guwahati, Kamrup Metro, Assam")
+        r_pay_mode = r9.selectbox("Payment Mode", ["UPI (GPay)", "UPI (PhonePe)", "UPI (Paytm)", "Bank Transfer", "Cash"])
+        r_txn_id = r10.text_input("Transaction ID / UTR", value="", placeholder="e.g. 435012345678")
 
         r_cgst = round(r_rent_amt * 0.09, 2)
         r_sgst = round(r_rent_amt * 0.09, 2)
         r_total_rcm = round(r_cgst + r_sgst, 2)
 
         sig_file_r = st.file_uploader(
-            "✍️ Upload Signature (PNG/JPG) — ya GitHub mein 'signature.png' rakhein",
+            "✍️ Upload Signature (PNG/JPG) — or keep 'signature.png' in repo",
             type=["png", "jpg", "jpeg"],
             key="rcm_sig_up"
         )
@@ -972,17 +1132,20 @@ if current_page == "Rent Self-Invoice":
                 <div><div style="font-size:11.5px; color:#64748b;">ITC Claimable (Table 4A3)</div><div style="font-size:20px; font-weight:800; color:#10b981;">₹{r_total_rcm:,.2f}</div></div>
             </div>
             <div style="font-size:11.5px; color:#78350f; margin-top:8px;">
-                <b>GSTR-3B Guide:</b> Table 3.1(d) mein ₹{r_rent_amt:,.2f} (CGST ₹{r_cgst:,.2f}, SGST ₹{r_sgst:,.2f}) enter karke ₹{r_total_rcm:,.2f} GST Portal par Challan (UPI/Net Banking) se pay karein, aur Table 4(A)(3) mein wahi ₹{r_total_rcm:,.2f} ITC wapas claim kar lein.
+                <b>GSTR-3B Guide:</b> Report ₹{r_rent_amt:,.2f} (CGST ₹{r_cgst:,.2f}, SGST ₹{r_sgst:,.2f}) in Table 3.1(d), pay ₹{r_total_rcm:,.2f} via GST Challan, and claim ₹{r_total_rcm:,.2f} ITC in Table 4(A)(3). Net Cost = ₹0.
             </div>
         </div>
         """, unsafe_allow_html=True)
 
+        display_landlord = r_landlord.strip() if r_landlord.strip() else "Landlord Name (Enter Above)"
         rent_payload = {
             "inv_no": r_inv_no,
-            "inv_date": str(r_inv_date),
+            "voucher_no": r_voucher_no,
+            "inv_date": r_inv_date.strftime("%d-%m-%Y"),
             "rent_period": r_period,
             "pay_mode": r_pay_mode,
-            "landlord_name": r_landlord,
+            "txn_id": r_txn_id.strip(),
+            "landlord_name": display_landlord,
             "landlord_addr": r_landlord_addr,
             "buyer_name": st.session_state.biz_name,
             "buyer_addr": st.session_state.biz_address,
@@ -998,39 +1161,43 @@ if current_page == "Rent Self-Invoice":
 
         rent_html = build_rent_self_invoice_html(rent_payload)
 
-        rb1, rb2, rb3 = st.columns([3.6, 3.2, 3.2])
+        rb1, rb2, rb3 = st.columns([3.4, 3.6, 3.0])
         with rb1:
             if st.button("💾 Save Rent & RCM ITC to Google Sheets", type="primary", use_container_width=True):
-                new_rent_row = pd.DataFrame([{
-                    "Date": str(r_inv_date),
-                    "Bill_No": r_inv_no,
-                    "Supplier_Name": f"{r_landlord} (Unregistered)",
-                    "Category": f"Commercial Rent RCM ({r_period})",
-                    "Total_Bill_Amount": round(r_rent_amt + r_elec_amt, 2),
-                    "GST_Rate": 18,
-                    "Taxable_Amount": r_rent_amt,
-                    "ITC_Claimed": r_total_rcm
-                }])
-                updated_p = pd.concat([purch_df, new_rent_row], ignore_index=True)
-                conn.update(worksheet="Purchases", data=updated_p)
-                st.session_state.purch_df = updated_p
-                st.success(f"✅ Self-Invoice {r_inv_no} Google Sheets (Purchases tab) mein save ho gaya!")
+                if not r_landlord.strip():
+                    st.warning("Please enter the Landlord Name before saving.")
+                else:
+                    txn_note = f" | UTR: {r_txn_id.strip()}" if r_txn_id.strip() else ""
+                    new_rent_row = pd.DataFrame([{
+                        "Date": str(r_inv_date),
+                        "Bill_No": f"{r_inv_no} / {r_voucher_no}",
+                        "Supplier_Name": f"{r_landlord.strip()} (Unregistered)",
+                        "Category": f"Commercial Rent RCM ({r_period}) [{r_pay_mode}{txn_note}]",
+                        "Total_Bill_Amount": round(r_rent_amt + r_elec_amt, 2),
+                        "GST_Rate": 18,
+                        "Taxable_Amount": r_rent_amt,
+                        "ITC_Claimed": r_total_rcm
+                    }])
+                    updated_p = pd.concat([purch_df, new_rent_row], ignore_index=True)
+                    conn.update(worksheet="Purchases", data=updated_p)
+                    st.session_state.purch_df = updated_p
+                    st.success(f"✅ Saved {r_inv_no} & {r_voucher_no} to Google Sheets (Purchases tab)!")
 
         with rb2:
             if HAS_REPORTLAB:
                 rent_pdf = build_rent_self_invoice_pdf(rent_payload)
                 st.download_button(
-                    "⬇️ Download PDF Self-Invoice",
+                    "⬇️ Download Combined PDF (Self-Invoice + Voucher)",
                     data=rent_pdf,
-                    file_name=f"Rent_Self_Invoice_{r_inv_no.replace('/', '_')}.pdf",
+                    file_name=f"{r_inv_no.replace('/', '_')}_RCM_Bundle.pdf",
                     mime="application/pdf",
                     use_container_width=True
                 )
             else:
                 st.download_button(
-                    "⬇️ Download Printable Self-Invoice (HTML)",
+                    "⬇️ Download Printable Bundle (HTML)",
                     data=rent_html,
-                    file_name=f"Rent_Self_Invoice_{r_inv_no.replace('/', '_')}.html",
+                    file_name=f"{r_inv_no.replace('/', '_')}_RCM_Bundle.html",
                     mime="text/html",
                     use_container_width=True
                 )
@@ -1039,13 +1206,13 @@ if current_page == "Rent Self-Invoice":
             st.download_button(
                 "🖨️ Download HTML (Print to PDF)",
                 data=rent_html,
-                file_name=f"Rent_Self_Invoice_{r_inv_no.replace('/', '_')}.html",
+                file_name=f"{r_inv_no.replace('/', '_')}_RCM_Bundle.html",
                 mime="text/html",
                 use_container_width=True
             )
 
-        st.markdown("#### Live Self-Invoice Preview")
-        st.components.v1.html(rent_html, height=580, scrolling=True)
+        st.markdown("#### Live Preview (Page 1: RCM Self-Invoice + Page 2: Payment Voucher)")
+        st.components.v1.html(rent_html, height=760, scrolling=True)
         st.markdown('</div>', unsafe_allow_html=True)
 
 # ==============================================================================
@@ -2039,3 +2206,4 @@ elif current_page == "Settings":
     if st.button("Save Settings", type="primary"):
         st.success("Business profile updated across all GST returns & invoices!")
         st.rerun()
+```[cite: 10]
