@@ -2206,4 +2206,6 @@ elif current_page == "Settings":
     if st.button("Save Settings", type="primary"):
         st.success("Business profile updated across all GST returns & invoices!")
         st.rerun()
-```[cite: 10]
+if st.button("Save Settings", type="primary"):
+        st.success("Business profile updated across all GST returns & invoices!")
+        st.rerun()
