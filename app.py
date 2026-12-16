@@ -2127,34 +2127,264 @@ elif current_page == "Khata Book":
 # PAGE 8: PRICING & OTHER MODULES
 # ==============================================================================
 elif current_page == "Pricing":
-    st.markdown("## 👑 Pricing & Product Margin Calculator")
-    c1, c2 = st.columns(2)
-    with c1:
-        sku = st.text_input("SKU Code", "GK-BR-001")
-        prod_name = st.text_input("Product Name", "GK Collection Gold-Plated Bracelet")
-        buy_cost = st.number_input("Wholesale Buy Cost (₹)", value=50.0)
-        pack_cost = st.number_input("Packaging Cost (₹)", value=10.0)
-        ship_fee = st.number_input("Shipping / Platform Fee (₹)", value=55.0)
-        profit = st.number_input("Target Net Profit (₹)", value=50.0)
-        gst_slab = st.selectbox("GST %", [3, 5, 12, 18], index=0)
-    with c2:
-        sp = round(buy_cost + pack_cost + ship_fee + profit)
-        mrp = max(sp * 2, 299)
-        tx = round(sp / (1 + (gst_slab / 100)), 2)
-        st.markdown(f"""
-        <div class="b-section-box">
-            <div style="font-size:12px; font-weight:700; color:#4f46e5;">CALCULATED MEESHO / AMAZON SELLING PRICE</div>
-            <div style="font-size:34px; font-weight:800; margin:10px 0;">₹{sp} <span style="font-size:14px; color:#10b981;">(GST Inclusive)</span></div>
-            <p><b>Suggested MRP:</b> ₹{mrp} | <b>Taxable Value:</b> ₹{tx} | <b>GST ({gst_slab}%):</b> ₹{round(sp-tx, 2)}</p>
-        </div>
-        """, unsafe_allow_html=True)
-        if st.button("💾 Save Product to Google Sheet Catalog", type="primary"):
-            new_c = pd.DataFrame([{"SKU": sku, "Product_Name": prod_name, "Buy_Cost": buy_cost, "Packaging_Cost": pack_cost, "Platform_Fee": ship_fee, "Profit_Margin": profit, "Selling_Price": sp, "Suggested_MRP": mrp, "GST_Rate": gst_slab, "Net_Weight_g": 50}])
-            updated_c = pd.concat([cat_df, new_c], ignore_index=True)
-            conn.update(worksheet="Catalog", data=updated_c)
-            st.session_state.cat_df = updated_c
-            st.success("Saved to Catalog!")
-            st.rerun()
+    st.markdown("## 👑 Pricing & Profit Margin Calculator")
+    p_tab1, p_tab2, p_tab3 = st.tabs(["🛒 Amazon India Fee & Profit Calculator", "🟡 Flipkart Fee & Profit Calculator", "🛍️ Meesho / Standard Calculator"])
+
+    with p_tab1:
+        st.caption("Exact Amazon India Referral Fees, Easy Ship / Self Ship Closing Fees, 18% GST on Fees, and Net Profit calculation.")
+        AMAZON_REFERRAL_FEES = {
+            "Fashion Jewellery": (0.0, 0.0, 0.0, 22.5),
+            "Watches": (0.0, 0.0, 0.0, 15.0),
+            "Headphones & Earphones": (0.0, 0.0, 0.0, 18.0),
+            "Books": (2.0, 2.0, 4.0, 13.5),
+            "Clothing & Apparel": (5.0, 5.0, 14.0, 17.0),
+            "Footwear": (5.0, 5.0, 11.0, 14.0),
+            "Beauty & Cosmetics": (4.0, 7.5, 13.0, 17.0),
+            "Home & Kitchen": (4.5, 9.0, 10.0, 15.0),
+            "Electronics": (4.5, 6.0, 7.0, 9.0),
+            "Mobile Phones & Tablets": (4.0, 4.0, 4.5, 5.0),
+            "Computers & Laptops": (4.0, 5.0, 5.5, 6.0),
+            "Personal Care Appliances": (4.5, 6.5, 8.0, 10.0),
+            "Grocery & Gourmet": (3.5, 4.5, 5.0, 5.5),
+            "Furniture": (6.0, 9.0, 11.5, 14.5),
+            "Toys & Games": (4.5, 6.0, 7.5, 9.5),
+            "Sports & Fitness": (4.5, 6.0, 7.5, 9.0),
+            "Baby Products": (4.0, 5.0, 5.5, 6.0),
+            "Automotive": (6.0, 8.5, 9.5, 11.0),
+            "Pet Supplies": (4.0, 5.5, 5.5, 6.5),
+            "Health & Nutrition": (5.0, 6.5, 7.5, 9.0),
+            "Large Appliances": (4.0, 4.5, 5.0, 5.5),
+            "Small Appliances": (4.0, 4.5, 5.0, 5.5),
+            "Other": (6.0, 9.0, 12.0, 15.0),
+        }
+
+        ac1, ac2 = st.columns([5, 5])
+        with ac1:
+            amz_sku = st.text_input("SKU Code", "GK-AMZ-001", key="amz_sku")
+            amz_name = st.text_input("Product Name", "GK Collection Fashion Jewellery", key="amz_name")
+            amz_cat = st.selectbox("Amazon Category", list(AMAZON_REFERRAL_FEES.keys()), index=0, key="amz_cat")
+            amz_ship_mode = st.radio("Fulfillment Mode", ["Easy Ship", "Self Ship"], horizontal=True, key="amz_mode")
+
+            a_r1, a_r2 = st.columns(2)
+            amz_sp = a_r1.number_input("Amazon Selling Price (₹)", min_value=1.0, value=299.0, step=10.0, key="amz_sp")
+            amz_gst_slab = a_r2.selectbox("Product GST %", [0, 3, 5, 12, 18, 28], index=1, key="amz_gst")
+
+            a_r3, a_r4, a_r5 = st.columns(3)
+            amz_buy = a_r3.number_input("Buy Cost (₹)", min_value=0.0, value=80.0, step=10.0, key="amz_buy")
+            amz_pack = a_r4.number_input("Packaging (₹)", min_value=0.0, value=15.0, step=5.0, key="amz_pack")
+            amz_ship_cost = a_r5.number_input("Shipping Fee (₹)", min_value=0.0, value=65.0, step=5.0, key="amz_ship")
+
+        # Determine price band index: 0 (<=300), 1 (301-500), 2 (501-1000), 3 (>1000)
+        if amz_sp <= 300:
+            band_idx = 0
+        elif amz_sp <= 500:
+            band_idx = 1
+        elif amz_sp <= 1000:
+            band_idx = 2
+        else:
+            band_idx = 3
+
+        # Referral Fee % (Books special rule: 0% up to Rs. 250)
+        if amz_cat == "Books" and amz_sp <= 250:
+            ref_pct = 0.0
+        else:
+            ref_pct = AMAZON_REFERRAL_FEES[amz_cat][band_idx]
+        ref_fee = round(amz_sp * (ref_pct / 100.0), 2)
+
+        # Closing Fee
+        easy_closing = [2.0, 23.0, 48.0, 79.0]
+        self_closing = [20.0, 26.0, 51.0, 101.0]
+        closing_fee = easy_closing[band_idx] if amz_ship_mode == "Easy Ship" else self_closing[band_idx]
+
+        # Amazon Total Fees + 18% GST on Fees
+        amz_fees_base = round(ref_fee + closing_fee + amz_ship_cost, 2)
+        gst_on_fees = round(amz_fees_base * 0.18, 2)
+        total_amz_deduction = round(amz_fees_base + gst_on_fees, 2)
+
+        # Product GST & Net Settlement
+        prod_taxable = round(amz_sp / (1.0 + (amz_gst_slab / 100.0)), 2) if amz_gst_slab > 0 else amz_sp
+        prod_gst_amt = round(amz_sp - prod_taxable, 2)
+        bank_settlement = round(amz_sp - total_amz_deduction, 2)
+        net_profit = round(bank_settlement - amz_buy - amz_pack - prod_gst_amt, 2)
+        profit_margin_pct = round((net_profit / amz_sp) * 100.0, 1) if amz_sp > 0 else 0.0
+        profit_color = "#10b981" if net_profit >= 0 else "#ef4444"
+
+        with ac2:
+            st.markdown(f"""
+            <div class="b-section-box" style="border:1.5px solid #c7d2fe;">
+                <div style="font-size:12px; font-weight:700; color:#4f46e5;">AMAZON INDIA NET PROFIT &amp; SETTLEMENT</div>
+                <div style="font-size:32px; font-weight:800; color:{profit_color}; margin:8px 0;">
+                    ₹{net_profit:,.2f} <span style="font-size:14px; color:#64748b;">({profit_margin_pct}% Margin)</span>
+                </div>
+                <hr style="margin:10px 0;">
+                <div style="font-size:13px; line-height:1.8;">
+                    <b>Referral Fee ({ref_pct}%):</b> ₹{ref_fee:,.2f}<br>
+                    <b>Closing Fee ({amz_ship_mode}):</b> ₹{closing_fee:,.2f}<br>
+                    <b>Shipping / Weight Fee:</b> ₹{amz_ship_cost:,.2f}<br>
+                    <b>18% GST on Amazon Fees (ITC):</b> ₹{gst_on_fees:,.2f}<br>
+                    <b>Total Amazon Deduction:</b> <span style="color:#dc2626; font-weight:700;">₹{total_amz_deduction:,.2f}</span><br>
+                    <b>Est. Bank Settlement:</b> <span style="color:#2563eb; font-weight:700;">₹{bank_settlement:,.2f}</span><br>
+                    <b>Product GST ({amz_gst_slab}%):</b> ₹{prod_gst_amt:,.2f} (Taxable: ₹{prod_taxable:,.2f})
+                </div>
+            </div>
+            """, unsafe_allow_html=True)
+
+            if st.button("💾 Save Amazon Product to Google Sheet Catalog", type="primary", key="save_amz_cat"):
+                amz_mrp = max(round(amz_sp * 2), 299)
+                new_amz_c = pd.DataFrame([{
+                    "SKU": amz_sku,
+                    "Product_Name": f"{amz_name} (Amazon)",
+                    "Buy_Cost": amz_buy,
+                    "Packaging_Cost": amz_pack,
+                    "Platform_Fee": total_amz_deduction,
+                    "Profit_Margin": net_profit,
+                    "Selling_Price": amz_sp,
+                    "Suggested_MRP": amz_mrp,
+                    "GST_Rate": amz_gst_slab,
+                    "Net_Weight_g": 50
+                }])
+                updated_c = pd.concat([cat_df, new_amz_c], ignore_index=True)
+                conn.update(worksheet="Catalog", data=updated_c)
+                st.session_state.cat_df = updated_c
+                st.success("Amazon Product Saved to Catalog!")
+                st.rerun()
+
+    with p_tab2:
+        st.caption("Flipkart Seller Commission, Fixed Fee, Collection Fee (Prepaid/COD), Shipping Fee, 18% GST on Fees & Net Profit.")
+        FLIPKART_COMM_DEFAULTS = {
+            "Fashion Jewellery": 18.0,
+            "Clothing & Apparel": 14.0,
+            "Footwear": 12.0,
+            "Watches": 14.0,
+            "Beauty & Cosmetics": 10.0,
+            "Home & Kitchen": 12.0,
+            "Electronics": 7.0,
+            "Mobile Accessories": 15.0,
+            "Books": 8.0,
+            "Toys & Games": 9.0,
+            "Other": 12.0,
+        }
+
+        fc1, fc2 = st.columns([5, 5])
+        with fc1:
+            fk_sku = st.text_input("SKU Code", "GK-FK-001", key="fk_sku")
+            fk_name = st.text_input("Product Name", "GK Collection Fashion Jewellery", key="fk_name")
+
+            f_r0a, f_r0b = st.columns(2)
+            fk_cat = f_r0a.selectbox("Flipkart Category", list(FLIPKART_COMM_DEFAULTS.keys()), index=0, key="fk_cat")
+            fk_tier = f_r0b.selectbox("Seller Tier", ["Bronze", "Silver", "Gold"], index=0, key="fk_tier")
+
+            f_r1, f_r2, f_r3 = st.columns(3)
+            fk_sp = f_r1.number_input("Flipkart Selling Price (₹)", min_value=1.0, value=299.0, step=10.0, key="fk_sp")
+            fk_comm_pct = f_r2.number_input("Commission (%)", min_value=0.0, max_value=50.0, value=float(FLIPKART_COMM_DEFAULTS[fk_cat]), step=0.5, key=f"fk_comm_{fk_cat}")
+            fk_gst_slab = f_r3.selectbox("Product GST %", [0, 3, 5, 12, 18, 28], index=1, key="fk_gst")
+
+            f_r4, f_r5 = st.columns(2)
+            fk_pay_type = f_r4.radio("Order Payment Type", ["Prepaid (0% Collection)", "COD (2% Collection)"], horizontal=True, key="fk_pay")
+            fk_zone = f_r5.selectbox("Shipping Zone (up to 500g)", ["Local (₹44)", "Zonal (₹51)", "National (₹65)"], index=2, key="fk_zone")
+
+            default_fk_ship = 44.0 if "Local" in fk_zone else (51.0 if "Zonal" in fk_zone else 65.0)
+            f_r6, f_r7, f_r8 = st.columns(3)
+            fk_buy = f_r6.number_input("Buy Cost (₹)", min_value=0.0, value=80.0, step=10.0, key="fk_buy")
+            fk_pack = f_r7.number_input("Packaging (₹)", min_value=0.0, value=15.0, step=5.0, key="fk_pack")
+            fk_ship_cost = f_r8.number_input("Shipping Fee (₹)", min_value=0.0, value=default_fk_ship, step=5.0, key=f"fk_ship_{fk_zone}")
+
+        # Flipkart Fixed Fee by Price Band & Tier (Bronze / Silver / Gold)
+        if fk_sp <= 300:
+            fk_fixed_fee = 16.0 if fk_tier == "Bronze" else (14.0 if fk_tier == "Silver" else 13.0)
+        elif fk_sp <= 500:
+            fk_fixed_fee = 17.0 if fk_tier == "Bronze" else (15.0 if fk_tier == "Silver" else 13.0)
+        elif fk_sp <= 1000:
+            fk_fixed_fee = 36.0 if fk_tier == "Bronze" else (33.0 if fk_tier == "Silver" else 30.0)
+        else:
+            fk_fixed_fee = 67.0 if fk_tier == "Bronze" else (61.0 if fk_tier == "Silver" else 55.0)
+
+        fk_comm_fee = round(fk_sp * (fk_comm_pct / 100.0), 2)
+        fk_coll_pct = 2.0 if "COD" in fk_pay_type else 0.0
+        fk_coll_fee = round(fk_sp * (fk_coll_pct / 100.0), 2)
+
+        fk_fees_base = round(fk_comm_fee + fk_fixed_fee + fk_coll_fee + fk_ship_cost, 2)
+        fk_gst_on_fees = round(fk_fees_base * 0.18, 2)
+        fk_total_deduction = round(fk_fees_base + fk_gst_on_fees, 2)
+
+        fk_taxable = round(fk_sp / (1.0 + (fk_gst_slab / 100.0)), 2) if fk_gst_slab > 0 else fk_sp
+        fk_prod_gst = round(fk_sp - fk_taxable, 2)
+        fk_settlement = round(fk_sp - fk_total_deduction, 2)
+        fk_net_profit = round(fk_settlement - fk_buy - fk_pack - fk_prod_gst, 2)
+        fk_margin_pct = round((fk_net_profit / fk_sp) * 100.0, 1) if fk_sp > 0 else 0.0
+        fk_profit_color = "#10b981" if fk_net_profit >= 0 else "#ef4444"
+
+        with fc2:
+            st.markdown(f"""
+            <div class="b-section-box" style="border:1.5px solid #fde047; background:#fefce8;">
+                <div style="font-size:12px; font-weight:700; color:#854d0e;">FLIPKART NET PROFIT &amp; SETTLEMENT</div>
+                <div style="font-size:32px; font-weight:800; color:{fk_profit_color}; margin:8px 0;">
+                    ₹{fk_net_profit:,.2f} <span style="font-size:14px; color:#64748b;">({fk_margin_pct}% Margin)</span>
+                </div>
+                <hr style="margin:10px 0;">
+                <div style="font-size:13px; line-height:1.8;">
+                    <b>Commission ({fk_comm_pct}%):</b> ₹{fk_comm_fee:,.2f}<br>
+                    <b>Fixed Fee ({fk_tier} Tier):</b> ₹{fk_fixed_fee:,.2f}<br>
+                    <b>Collection Fee ({fk_coll_pct}%):</b> ₹{fk_coll_fee:,.2f}<br>
+                    <b>Shipping Fee:</b> ₹{fk_ship_cost:,.2f}<br>
+                    <b>18% GST on Flipkart Fees (ITC):</b> ₹{fk_gst_on_fees:,.2f}<br>
+                    <b>Total Flipkart Deduction:</b> <span style="color:#dc2626; font-weight:700;">₹{fk_total_deduction:,.2f}</span><br>
+                    <b>Est. Bank Settlement:</b> <span style="color:#2563eb; font-weight:700;">₹{fk_settlement:,.2f}</span><br>
+                    <b>Product GST ({fk_gst_slab}%):</b> ₹{fk_prod_gst:,.2f} (Taxable: ₹{fk_taxable:,.2f})
+                </div>
+            </div>
+            """, unsafe_allow_html=True)
+
+            if st.button("💾 Save Flipkart Product to Google Sheet Catalog", type="primary", key="save_fk_cat"):
+                fk_mrp = max(round(fk_sp * 2), 299)
+                new_fk_c = pd.DataFrame([{
+                    "SKU": fk_sku,
+                    "Product_Name": f"{fk_name} (Flipkart)",
+                    "Buy_Cost": fk_buy,
+                    "Packaging_Cost": fk_pack,
+                    "Platform_Fee": fk_total_deduction,
+                    "Profit_Margin": fk_net_profit,
+                    "Selling_Price": fk_sp,
+                    "Suggested_MRP": fk_mrp,
+                    "GST_Rate": fk_gst_slab,
+                    "Net_Weight_g": 50
+                }])
+                updated_c = pd.concat([cat_df, new_fk_c], ignore_index=True)
+                conn.update(worksheet="Catalog", data=updated_c)
+                st.session_state.cat_df = updated_c
+                st.success("Flipkart Product Saved to Catalog!")
+                st.rerun()
+
+    with p_tab3:
+        c1, c2 = st.columns(2)
+        with c1:
+            sku = st.text_input("SKU Code", "GK-BR-001")
+            prod_name = st.text_input("Product Name", "GK Collection Gold-Plated Bracelet")
+            buy_cost = st.number_input("Wholesale Buy Cost (₹)", value=50.0)
+            pack_cost = st.number_input("Packaging Cost (₹)", value=10.0)
+            ship_fee = st.number_input("Shipping / Platform Fee (₹)", value=55.0)
+            profit = st.number_input("Target Net Profit (₹)", value=50.0)
+            gst_slab = st.selectbox("GST %", [3, 5, 12, 18], index=0)
+        with c2:
+            sp = round(buy_cost + pack_cost + ship_fee + profit)
+            mrp = max(sp * 2, 299)
+            tx = round(sp / (1 + (gst_slab / 100)), 2)
+            st.markdown(f"""
+            <div class="b-section-box">
+                <div style="font-size:12px; font-weight:700; color:#4f46e5;">CALCULATED MEESHO / STANDARD SELLING PRICE</div>
+                <div style="font-size:34px; font-weight:800; margin:10px 0;">₹{sp} <span style="font-size:14px; color:#10b981;">(GST Inclusive)</span></div>
+                <p><b>Suggested MRP:</b> ₹{mrp} | <b>Taxable Value:</b> ₹{tx} | <b>GST ({gst_slab}%):</b> ₹{round(sp-tx, 2)}</p>
+            </div>
+            """, unsafe_allow_html=True)
+            if st.button("💾 Save Product to Google Sheet Catalog", type="primary"):
+                new_c = pd.DataFrame([{"SKU": sku, "Product_Name": prod_name, "Buy_Cost": buy_cost, "Packaging_Cost": pack_cost, "Platform_Fee": ship_fee, "Profit_Margin": profit, "Selling_Price": sp, "Suggested_MRP": mrp, "GST_Rate": gst_slab, "Net_Weight_g": 50}])
+                updated_c = pd.concat([cat_df, new_c], ignore_index=True)
+                conn.update(worksheet="Catalog", data=updated_c)
+                st.session_state.cat_df = updated_c
+                st.success("Saved to Catalog!")
+                st.rerun()
+
+    st.markdown("#### Saved Product Catalog")
     st.dataframe(cat_df, use_container_width=True)
 
 elif current_page == "Saved Reports":
@@ -2204,8 +2434,5 @@ elif current_page == "Settings":
     st.session_state.biz_phone = st.text_input("Business Mobile", value=st.session_state.biz_phone)
     st.text_input("Additional Place of Business (Courier Pickup)", value="Guwahati, Assam (Amendment Pending)")
     if st.button("Save Settings", type="primary"):
-        st.success("Business profile updated across all GST returns & invoices!")
-        st.rerun()
-if st.button("Save Settings", type="primary"):
         st.success("Business profile updated across all GST returns & invoices!")
         st.rerun()
