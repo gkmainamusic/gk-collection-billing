@@ -1236,6 +1236,16 @@ elif current_page == "PDL Tax Invoice":
         p_inv_date = c2.date_input("Invoice Date *", value=date.today())
         p_cn_ref = c3.text_input("PDL Credit Note Ref No. *", value="PDL-MUM/CN/26-27/49341")
 
+        p_addr_choice = st.selectbox(
+            "Seller Address on Invoice *",
+            [
+                f"Guwahati (Default): {st.session_state.additional_biz_address}",
+                f"Tinsukia (Principal): {st.session_state.biz_address}"
+            ],
+            index=0
+        )
+        p_seller_addr = st.session_state.additional_biz_address if p_addr_choice.startswith("Guwahati") else st.session_state.biz_address
+
         c4, c5, c6 = st.columns([4, 2, 2])
         p_desc = c4.text_input("Royalty / Service Description *", value="Spotify Royalty Distribution (Aug 2026)")
         p_sac = c5.text_input("SAC Code *", value="997332")
@@ -1271,10 +1281,10 @@ elif current_page == "PDL Tax Invoice":
             buyer_addr = st.text_input("Buyer Address", value="B-503, 5th Floor, VIP Plaza, Veera Estate, Off New Link Road, Andheri (West), Mumbai - 400053, Maharashtra")
 
             bk1, bk2, bk3, bk4 = st.columns(4)
-            bank_acc_name = bk1.text_input("Account Holder", value="GK Maina Music / Golap Gogoi")
+            bank_acc_name = bk1.text_input("Account Holder", value="Golap Gogoi")
             bank_name = bk2.text_input("Bank Name", value="State Bank of India")
-            bank_acc_no = bk3.text_input("Account Number", value="")
-            bank_ifsc = bk4.text_input("IFSC Code", value="")
+            bank_acc_no = bk3.text_input("Account Number", value="41375665099")
+            bank_ifsc = bk4.text_input("IFSC Code", value="SBIN0003776")
 
         sig_file = st.file_uploader(
             "✍️ Upload Signature (PNG/JPG) — ya GitHub mein 'signature.png' rakhein",
@@ -1303,7 +1313,7 @@ elif current_page == "PDL Tax Invoice":
 
         inv_payload = {
             "seller_name": st.session_state.biz_name,
-            "seller_addr": st.session_state.biz_address,
+            "seller_addr": p_seller_addr,
             "seller_gstin": st.session_state.user_gstin,
             "seller_email": st.session_state.biz_email,
             "seller_phone": st.session_state.biz_phone,
