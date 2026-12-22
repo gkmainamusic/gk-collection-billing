@@ -2020,55 +2020,139 @@ elif current_page == "GSTR-1 Filing":
     with ab2:
         analyze_clicked = st.button("Analyze", type="primary", use_container_width=True)
 
+    target_ym_g1 = f"{sel_year}-{str(months_list.index(sel_month) + 1).zfill(2)}"
     dfs = []
     if m_sales_file: dfs.append(standardize_b2c_df(parse_uploaded(m_sales_file), "Meesho", 1))
     if m_ret_file: dfs.append(standardize_b2c_df(parse_uploaded(m_ret_file), "Meesho Return", -1))
     if f_sales_file: dfs.append(standardize_b2c_df(parse_uploaded(f_sales_file), "Flipkart", 1))
     if a_sales_file: dfs.append(standardize_b2c_df(parse_uploaded(a_sales_file), "Amazon", 1))
     if man_file: dfs.append(standardize_b2c_df(parse_uploaded(man_file), "Manual", 1))
+
+    # Separate Billoora invoices for selected Month/Year into B2B (PDL) and B2C
+    b2b_rows = []
+    b2b_grouped_json = {}
     if inc_billoora and not sales_df.empty:
-        db_temp = pd.DataFrame()
-        db_temp["Source"] = "Billoora"
-        db_temp["POS"] = sales_df.apply(
-            lambda r: "27" if ("PDL" in str(r.get("Platform", "")) or "Phonographic" in str(r.get("Platform", "")) or pd.to_numeric(r.get("IGST", 0), errors="coerce") > 0) else home_state_code,
-            axis=1
-        )
-        db_temp["GST_Rate"] = pd.to_numeric(sales_df["GST_Rate"], errors="coerce").fillna(3.0)
-        db_temp["Taxable_Value"] = pd.to_numeric(sales_df["Taxable_Value"], errors="coerce").fillna(0.0)
-        dfs.append(db_temp)
+        s_g1 = sales_df.copy()
+        s_g1["_dt"] = pd.to_datetime(s_g1["Date"], errors="coerce")
+        s_g1 = s_g1[s_g1["_dt"].dt.strftime("%Y-%m") == target_ym_g1]
 
-    if dfs and (analyze_clicked or m_sales_file or f_sales_file or a_sales_file or man_file):
-        combined = pd.concat(dfs, ignore_index=True)
-        grouped = combined.groupby(["POS", "GST_Rate"], as_index=False)["Taxable_Value"].sum()
-        grouped["Taxable_Value"] = grouped["Taxable_Value"].round(2)
+        is_pdl_mask = s_g1["Platform"].astype(str).str.contains("PDL|Phonographic", case=False, na=False)
+        pdl_g1 = s_g1[is_pdl_mask]
+        b2c_billoora = s_g1[~is_pdl_mask]
 
+        # Build B2B JSON & summary for PDL invoices
+        for _, r in pdl_g1.iterrows():
+            ctin = "27AAJCP0626K1Z9"
+            pos = "27"
+            inum = str(r.get("Invoice_No", "")).strip()
+            idt = r["_dt"].strftime("%d-%m-%Y")
+            txval = round(float(pd.to_numeric(r.get("Taxable_Value", 0.0), errors="coerce") or 0.0), 2)
+            rt = int(round(float(pd.to_numeric(r.get("GST_Rate", 18.0), errors="coerce") or 18.0)))
+            iamt = round(float(pd.to_numeric(r.get("IGST", 0.0), errors="coerce") or 0.0), 2)
+            val = round(float(pd.to_numeric(r.get("Total", txval + iamt), errors="coerce") or (txval + iamt)), 2)
+
+            inv_obj = {
+                "inum": inum,
+                "idt": idt,
+                "val": val,
+                "pos": pos,
+                "rchrg": "N",
+                "inv_typ": "R",
+                "itms": [
+                    {
+                        "num": int(f"{rt}01"),
+                        "itm_det": {
+                            "txval": txval,
+                            "rt": rt,
+                            "iamt": iamt,
+                            "csamt": 0
+                        }
+                    }
+                ]
+            }
+            b2b_grouped_json.setdefault(ctin, []).append(inv_obj)
+            b2b_rows.append({
+                "Invoice No": inum,
+                "Invoice Date": idt,
+                "Buyer": "Phonographic Digital Ltd. (PDL)",
+                "Buyer GSTIN": ctin,
+                "POS": pos,
+                "GST Rate (%)": rt,
+                "Taxable Value (₹)": txval,
+                "IGST (₹)": iamt,
+                "Invoice Value (₹)": val
+            })
+
+        # Add non-PDL Billoora invoices to B2C
+        if not b2c_billoora.empty:
+            db_temp = pd.DataFrame()
+            db_temp["Source"] = "Billoora"
+            db_temp["POS"] = b2c_billoora.apply(
+                lambda r: "27" if pd.to_numeric(r.get("IGST", 0), errors="coerce") > 0 else home_state_code,
+                axis=1
+            )
+            db_temp["GST_Rate"] = pd.to_numeric(b2c_billoora["GST_Rate"], errors="coerce").fillna(3.0)
+            db_temp["Taxable_Value"] = pd.to_numeric(b2c_billoora["Taxable_Value"], errors="coerce").fillna(0.0)
+            dfs.append(db_temp)
+
+    b2b_entries = [{"ctin": ctin, "inv": invs} for ctin, invs in b2b_grouped_json.items()]
+
+    if (dfs or b2b_entries) and (analyze_clicked or m_sales_file or f_sales_file or a_sales_file or man_file or b2b_entries):
         b2cs_entries, summary_rows = [], []
-        for _, row in grouped.iterrows():
-            pos, rt, txval = str(row["POS"]).zfill(2), float(row["GST_Rate"]), round(float(row["Taxable_Value"]), 2)
-            if txval == 0: continue
-            is_intra = (pos == home_state_code)
-            if is_intra:
-                camt, samt, iamt = round(txval * (rt / 200.0), 2), round(txval * (rt / 200.0), 2), 0.0
-                b2cs_entries.append({"sply_ty": "INTRA", "pos": pos, "typ": "OE", "txval": txval, "rt": rt, "camt": camt, "samt": samt, "csamt": 0.0})
-            else:
-                iamt, camt, samt = round(txval * (rt / 100.0), 2), 0.0, 0.0
-                b2cs_entries.append({"sply_ty": "INTER", "pos": pos, "typ": "OE", "txval": txval, "rt": rt, "iamt": iamt, "csamt": 0.0})
-            summary_rows.append({"POS": pos, "Supply": "INTRA" if is_intra else "INTER", "GST Rate (%)": rt, "Taxable Value (₹)": txval, "IGST (₹)": iamt, "CGST (₹)": camt, "SGST (₹)": samt})
+        if dfs:
+            combined = pd.concat(dfs, ignore_index=True)
+            grouped = combined.groupby(["POS", "GST_Rate"], as_index=False)["Taxable_Value"].sum()
+            grouped["Taxable_Value"] = grouped["Taxable_Value"].round(2)
 
+            for _, row in grouped.iterrows():
+                pos, rt, txval = str(row["POS"]).zfill(2), float(row["GST_Rate"]), round(float(row["Taxable_Value"]), 2)
+                if txval == 0: continue
+                is_intra = (pos == home_state_code)
+                if is_intra:
+                    camt, samt, iamt = round(txval * (rt / 200.0), 2), round(txval * (rt / 200.0), 2), 0.0
+                    b2cs_entries.append({"sply_ty": "INTRA", "pos": pos, "typ": "OE", "txval": txval, "rt": rt, "camt": camt, "samt": samt, "csamt": 0.0})
+                else:
+                    iamt, camt, samt = round(txval * (rt / 100.0), 2), 0.0, 0.0
+                    b2cs_entries.append({"sply_ty": "INTER", "pos": pos, "typ": "OE", "txval": txval, "rt": rt, "iamt": iamt, "csamt": 0.0})
+                summary_rows.append({"POS": pos, "Supply": "INTRA" if is_intra else "INTER", "GST Rate (%)": rt, "Taxable Value (₹)": txval, "IGST (₹)": iamt, "CGST (₹)": camt, "SGST (₹)": samt})
+
+        b2b_df = pd.DataFrame(b2b_rows)
         sum_df = pd.DataFrame(summary_rows)
-        st.markdown(f"#### GSTR-1 Analyzed Summary ({sel_month} {sel_year})")
-        st.dataframe(sum_df, use_container_width=True)
 
-        gstr1_json_str = json.dumps({"gstin": st.session_state.user_gstin, "fp": fp_code, "version": "GST3.1.6", "hash": "hash", "b2cs": b2cs_entries}, indent=2)
+        st.markdown(f"#### GSTR-1 Analyzed Summary ({sel_month} {sel_year})")
+        if not b2b_df.empty:
+            st.markdown("##### 🏢 Table 4A — B2B Invoices (PDL / Registered Buyers)")
+            st.dataframe(b2b_df, use_container_width=True, hide_index=True)
+        if not sum_df.empty:
+            st.markdown("##### 🛍️ Table 7 — B2C (Others) Summary (Meesho / Amazon / Flipkart)")
+            st.dataframe(sum_df, use_container_width=True, hide_index=True)
+
+        gstr1_payload = {
+            "gstin": st.session_state.user_gstin,
+            "fp": fp_code,
+            "version": "GST3.1.6",
+            "hash": "hash"
+        }
+        if b2b_entries:
+            gstr1_payload["b2b"] = b2b_entries
+        if b2cs_entries:
+            gstr1_payload["b2cs"] = b2cs_entries
+
+        gstr1_json_str = json.dumps(gstr1_payload, indent=2)
         excel_buf = io.BytesIO()
         with pd.ExcelWriter(excel_buf, engine="openpyxl") as writer:
-            sum_df.to_excel(writer, index=False, sheet_name="GSTR1_B2CS")
+            if not b2b_df.empty:
+                b2b_df.to_excel(writer, index=False, sheet_name="GSTR1_B2B")
+            if not sum_df.empty:
+                sum_df.to_excel(writer, index=False, sheet_name="GSTR1_B2CS")
+            if b2b_df.empty and sum_df.empty:
+                pd.DataFrame().to_excel(writer, index=False, sheet_name="Empty")
 
         if analyze_clicked:
             st.session_state.saved_reports.append({"Type": "GSTR-1", "Period": f"{sel_month} {sel_year}", "Generated_On": str(date.today()), "JSON": gstr1_json_str})
     else:
         st.markdown('<div class="empty-state-box">Choose your sources and click Analyze to begin.</div>', unsafe_allow_html=True)
-        gstr1_json_str = json.dumps({"gstin": st.session_state.user_gstin, "fp": fp_code, "b2cs": []}, indent=2)
+        gstr1_json_str = json.dumps({"gstin": st.session_state.user_gstin, "fp": fp_code, "b2b": [], "b2cs": []}, indent=2)
         excel_buf = io.BytesIO()
         with pd.ExcelWriter(excel_buf, engine="openpyxl") as writer:
             pd.DataFrame().to_excel(writer, index=False)
