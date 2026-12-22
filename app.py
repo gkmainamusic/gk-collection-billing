@@ -28,6 +28,11 @@ sales_cols = [
 ]
 purch_cols = ["Date", "Bill_No", "Supplier_Name", "Category", "Total_Bill_Amount", "GST_Rate", "Taxable_Amount", "ITC_Claimed"]
 cat_cols = ["SKU", "Product_Name", "Buy_Cost", "Packaging_Cost", "Platform_Fee", "Profit_Margin", "Selling_Price", "Suggested_MRP", "GST_Rate", "Net_Weight_g"]
+gst_summary_cols = [
+    "Month_Key", "Month", "Invoice_Count", "Taxable_Value", "CGST", "SGST", "IGST",
+    "Total_GST_Payable", "Total_Invoice_Value", "TDS_Deducted_PDL",
+    "Net_Bank_Received", "GST_Pending_PDL", "Filing_Status"
+]
 
 def fetch_sheet_once(worksheet_name, columns):
     try:
@@ -41,6 +46,87 @@ def fetch_sheet_once(worksheet_name, columns):
         return df[columns]
     except Exception:
         return pd.DataFrame(columns=columns)
+
+def build_monthly_gst_summary(df_sales):
+    if df_sales is None or df_sales.empty:
+        return pd.DataFrame(columns=gst_summary_cols)
+
+    tmp = df_sales.copy()
+    tmp["_dt"] = pd.to_datetime(tmp["Date"], errors="coerce")
+    tmp = tmp.dropna(subset=["_dt"])
+    if tmp.empty:
+        return pd.DataFrame(columns=gst_summary_cols)
+
+    for num_col in ["Taxable_Value", "CGST", "SGST", "IGST", "Total"]:
+        tmp[num_col] = pd.to_numeric(tmp[num_col], errors="coerce").fillna(0.0)
+
+    tmp["Month_Key"] = tmp["_dt"].dt.strftime("%Y-%m")
+    tmp["Month"] = tmp["_dt"].dt.strftime("%b %Y")
+
+    is_pdl = tmp["Platform"].astype(str).str.contains("PDL|Phonographic", case=False, na=False)
+    tmp["TDS_Deducted_PDL"] = tmp.apply(
+        lambda r: round(float(r["Taxable_Value"]) * 0.10, 0) if ("PDL" in str(r["Platform"]).upper() or "PHONOGRAPHIC" in str(r["Platform"]).upper()) else 0.0,
+        axis=1
+    )
+    tmp["GST_Pending_PDL"] = tmp["IGST"].where(is_pdl, 0.0)
+
+    grp = tmp.groupby(["Month_Key", "Month"], as_index=False).agg(
+        Invoice_Count=("Invoice_No", "count"),
+        Taxable_Value=("Taxable_Value", "sum"),
+        CGST=("CGST", "sum"),
+        SGST=("SGST", "sum"),
+        IGST=("IGST", "sum"),
+        Total_Invoice_Value=("Total", "sum"),
+        TDS_Deducted_PDL=("TDS_Deducted_PDL", "sum"),
+        GST_Pending_PDL=("GST_Pending_PDL", "sum"),
+    )
+
+    grp["Total_GST_Payable"] = (grp["CGST"] + grp["SGST"] + grp["IGST"]).round(2)
+    grp["Net_Bank_Received"] = (grp["Total_Invoice_Value"] - grp["TDS_Deducted_PDL"] - grp["GST_Pending_PDL"]).round(2)
+    grp["Filing_Status"] = "Pending"
+
+    for c in ["Taxable_Value", "CGST", "SGST", "IGST", "Total_GST_Payable", "Total_Invoice_Value", "TDS_Deducted_PDL", "Net_Bank_Received", "GST_Pending_PDL"]:
+        grp[c] = grp[c].round(2)
+
+    grp = grp.sort_values("Month_Key", ascending=True).reset_index(drop=True)
+    return grp[gst_summary_cols]
+
+def sync_monthly_gst_summary_to_sheet(df_sales):
+    """Syncs computed Monthly_GST_Summary table to the 'Monthly_GST_Summary' worksheet in Google Sheets."""
+    summary_df = build_monthly_gst_summary(df_sales)
+    if summary_df.empty:
+        return False, "No sales invoices found to summarize."
+    try:
+        # Preserve any manually updated Filing_Status from existing sheet if present
+        try:
+            existing = conn.read(worksheet="Monthly_GST_Summary", ttl=0)
+            if existing is not None and not existing.empty and "Month_Key" in existing.columns and "Filing_Status" in existing.columns:
+                status_map = dict(zip(existing["Month_Key"].astype(str), existing["Filing_Status"].astype(str)))
+                summary_df["Filing_Status"] = summary_df["Month_Key"].astype(str).map(lambda k: status_map.get(k, "Pending"))
+        except Exception:
+            pass
+
+        # Append Grand Total row for easy Google Sheets viewing
+        tot_row = pd.DataFrame([{
+            "Month_Key": "TOTAL",
+            "Month": "Total (All Months)",
+            "Invoice_Count": int(summary_df["Invoice_Count"].sum()),
+            "Taxable_Value": round(summary_df["Taxable_Value"].sum(), 2),
+            "CGST": round(summary_df["CGST"].sum(), 2),
+            "SGST": round(summary_df["SGST"].sum(), 2),
+            "IGST": round(summary_df["IGST"].sum(), 2),
+            "Total_GST_Payable": round(summary_df["Total_GST_Payable"].sum(), 2),
+            "Total_Invoice_Value": round(summary_df["Total_Invoice_Value"].sum(), 2),
+            "TDS_Deducted_PDL": round(summary_df["TDS_Deducted_PDL"].sum(), 2),
+            "Net_Bank_Received": round(summary_df["Net_Bank_Received"].sum(), 2),
+            "GST_Pending_PDL": round(summary_df["GST_Pending_PDL"].sum(), 2),
+            "Filing_Status": "—"
+        }])
+        out_df = pd.concat([summary_df, tot_row], ignore_index=True)
+        conn.update(worksheet="Monthly_GST_Summary", data=out_df)
+        return True, "Monthly_GST_Summary synced to Google Sheets!"
+    except Exception as e:
+        return False, f"Google Sheet mein 'Monthly_GST_Summary' tab pehle banayein. ({e})"
 
 if "db_initialized" not in st.session_state:
     st.session_state.sales_df = fetch_sheet_once("Sales", sales_cols)
@@ -340,7 +426,6 @@ def build_rent_self_invoice_html(data):
         </style>
     </head>
     <body>
-        <!-- PAGE 1: RCM SELF-INVOICE (u/s 31(3)(f)) -->
         <div class="inv-box">
             <div class="header">
                 <div>
@@ -425,7 +510,6 @@ def build_rent_self_invoice_html(data):
             </div>
         </div>
 
-        <!-- PAGE 2: PAYMENT VOUCHER (u/s 31(3)(g)) -->
         <div class="inv-box page-break">
             <div class="header">
                 <div>
@@ -518,9 +602,6 @@ def build_rent_self_invoice_pdf(data):
     txn_display = data.get("txn_id") or "N/A"
     total_paid_landlord = data["rent_amt"] + data["elec_amt"]
 
-    # ==========================================
-    # PAGE 1: RCM SELF-INVOICE (u/s 31(3)(f))
-    # ==========================================
     hdr = [
         [
             Paragraph("<b><font size=13>TAX INVOICE (SELF-INVOICE UNDER RCM)</font></b><br/>Issued u/s 31(3)(f) of CGST Act, 2017<br/><b>Tax Payable under Reverse Charge: YES (18%)</b>", normal),
@@ -575,9 +656,6 @@ def build_rent_self_invoice_pdf(data):
         elements.append(Spacer(1, 30))
     elements.append(Paragraph("Authorised Signatory (Golap Gogoi)", bold_r))
 
-    # ==========================================
-    # PAGE 2: PAYMENT VOUCHER (u/s 31(3)(g))
-    # ==========================================
     elements.append(PageBreak())
 
     pv_hdr = [
@@ -850,6 +928,13 @@ st.markdown("""
         padding: 16px 18px;
         box-shadow: 0 1px 3px rgba(0,0,0,0.02);
         height: 100%;
+    }
+    .b-gst-strip {
+        background: linear-gradient(90deg, #eef2ff 0%, #f5f3ff 100%);
+        border: 1.5px solid #c7d2fe;
+        border-radius: 14px;
+        padding: 16px 20px;
+        margin: 14px 0 18px 0;
     }
     .b-plat-card {
         background: #ffffff;
@@ -1224,7 +1309,7 @@ if current_page == "Rent Self-Invoice":
 # ==============================================================================
 elif current_page == "PDL Tax Invoice":
     st.markdown("## 🎵 PDL Royalty GST Tax Invoice")
-    st.caption("GK Maina Music → Phonographic Digital Ltd. (Mumbai) | Har invoice Google Sheets (Sales) mein save hoga aur PDF/Print ready milega.")
+    st.caption("GK Maina Music → Phonographic Digital Ltd. (Mumbai) | Har invoice Google Sheets (Sales + Monthly_GST_Summary) mein save hoga aur PDF/Print ready milega.")
 
     with st.container():
         st.markdown('<div class="invoice-card-wrapper">', unsafe_allow_html=True)
@@ -1268,8 +1353,8 @@ elif current_page == "PDL Tax Invoice":
             p_taxable = round(p_total / (1.0 + (p_gst_rate / 100.0)), 2) if p_gst_rate > 0 else p_total
             p_igst = round(p_total - p_taxable, 2)
 
-        est_tds = round(p_taxable * 0.10, 2)
-        est_net_bank = round(p_total - est_tds, 2)
+        est_tds = round(p_taxable * 0.10, 0)
+        est_net_royalty = round(p_taxable - est_tds, 2)
 
         with st.expander("🏦 Bank Details & Buyer Info (Edit if needed)", expanded=False):
             b1, b2 = st.columns(2)
@@ -1303,11 +1388,11 @@ elif current_page == "PDL Tax Invoice":
         <div class="b-section-box" style="margin-top:14px; border:1.5px solid #c7d2fe; background:#f8fafc;">
             <div style="display:grid; grid-template-columns: repeat(4, 1fr); gap:12px;">
                 <div><div style="font-size:11.5px; color:#64748b;">Taxable Value</div><div style="font-size:20px; font-weight:800;">₹{p_taxable:,.2f}</div></div>
-                <div><div style="font-size:11.5px; color:#64748b;">IGST ({p_gst_rate}%)</div><div style="font-size:20px; font-weight:800; color:#4f46e5;">₹{p_igst:,.2f}</div></div>
+                <div><div style="font-size:11.5px; color:#64748b;">IGST ({p_gst_rate}%) — Pending PDL</div><div style="font-size:20px; font-weight:800; color:#4f46e5;">₹{p_igst:,.2f}</div></div>
                 <div><div style="font-size:11.5px; color:#64748b;">Total Invoice Value</div><div style="font-size:22px; font-weight:800; color:#0f766e;">₹{p_total:,.2f}</div></div>
-                <div><div style="font-size:11.5px; color:#64748b;">Est. Bank Payout (after 10% TDS ₹{est_tds:,.2f})</div><div style="font-size:18px; font-weight:700; color:#334155;">₹{est_net_bank:,.2f}</div></div>
+                <div><div style="font-size:11.5px; color:#64748b;">Net Bank Payout (after 10% TDS ₹{est_tds:,.0f})</div><div style="font-size:18px; font-weight:700; color:#334155;">₹{est_net_royalty:,.2f}</div></div>
             </div>
-            <div style="font-size:11px; color:#64748b; margin-top:8px;">Note: TDS (10%) invoice par minus nahi hota; PDL payout ke waqt khud kaat kar aapke PAN par jama karta hai.</div>
+            <div style="font-size:11px; color:#64748b; margin-top:8px;">Note: TDS (10%) invoice par minus nahi hota; PDL payout ke waqt khud kaat kar aapke PAN par jama karta hai. IGST ₹{p_igst:,.2f} GSTR-1 file hone ke baad PDL reimburse karega.</div>
         </div>
         """, unsafe_allow_html=True)
 
@@ -1363,7 +1448,11 @@ elif current_page == "PDL Tax Invoice":
                 updated_s = pd.concat([sales_df, new_pdl_row], ignore_index=True)
                 conn.update(worksheet="Sales", data=updated_s)
                 st.session_state.sales_df = updated_s
-                st.success(f"✅ Invoice {p_inv_no} Google Sheets (Sales tab) mein save ho gaya!")
+                ok, _ = sync_monthly_gst_summary_to_sheet(updated_s)
+                if ok:
+                    st.success(f"✅ Invoice {p_inv_no} Google Sheets (Sales + Monthly_GST_Summary) mein save ho gaya!")
+                else:
+                    st.success(f"✅ Invoice {p_inv_no} Google Sheets (Sales tab) mein save ho gaya!")
 
         with btn2:
             if HAS_REPORTLAB:
@@ -1398,7 +1487,7 @@ elif current_page == "PDL Tax Invoice":
         st.markdown('</div>', unsafe_allow_html=True)
 
 # ==============================================================================
-# PAGE 1: DASHBOARD
+# PAGE 1: DASHBOARD (UPDATED WITH ACCURATE GST & PDL PAYOUT BREAKDOWN)
 # ==============================================================================
 elif current_page == "Dashboard":
     if st.session_state.show_welcome_banner:
@@ -1442,29 +1531,149 @@ elif current_page == "Dashboard":
     fh1, fh2 = st.columns([5, 5])
     with fh1:
         st.markdown("### Financial overview")
-        st.caption("What is my current financial status and what needs my attention?")
+        st.caption("What is my current financial status, GST liability, and PDL payout breakdown?")
     with fh2:
         fc1, fc2, fc3, fc4 = st.columns([3, 2.5, 2.5, 2])
         fc1.selectbox("Biz", [st.session_state.biz_name, "GK Collection"], label_visibility="collapsed")
         fc2.button("🏢 My Businesses", use_container_width=True)
-        fc3.selectbox("Period", ["This Month", "Last Month", "This Quarter"], label_visibility="collapsed")
+        dash_period = fc3.selectbox("Period", ["All Time", "This Month", "Last Month"], index=0, label_visibility="collapsed")
         if fc4.button("🔄 Refresh", use_container_width=True):
             force_refresh_db()
             st.rerun()
 
-    total_invoiced = pd.to_numeric(sales_df["Total"], errors="coerce").sum() if not sales_df.empty else 0.0
-    amount_received = total_invoiced
-    amount_pending = 0.0
+    # Filter sales by selected period
+    filtered_sales = sales_df.copy()
+    if not filtered_sales.empty and dash_period != "All Time":
+        dt_s = pd.to_datetime(filtered_sales["Date"], errors="coerce")
+        today_dt = date.today()
+        if dash_period == "This Month":
+            target_ym = today_dt.strftime("%Y-%m")
+            filtered_sales = filtered_sales[dt_s.dt.strftime("%Y-%m") == target_ym]
+        elif dash_period == "Last Month":
+            prev_month = (pd.Timestamp(today_dt) - pd.DateOffset(months=1)).strftime("%Y-%m")
+            filtered_sales = filtered_sales[dt_s.dt.strftime("%Y-%m") == prev_month]
+
+    # Accurate GST + TDS + Net Bank Calculations
+    monthly_gst_df = build_monthly_gst_summary(filtered_sales)
+    full_monthly_gst_df = build_monthly_gst_summary(sales_df)
+
+    total_invoiced = float(monthly_gst_df["Total_Invoice_Value"].sum()) if not monthly_gst_df.empty else 0.0
+    total_taxable = float(monthly_gst_df["Taxable_Value"].sum()) if not monthly_gst_df.empty else 0.0
+    total_gst_payable = float(monthly_gst_df["Total_GST_Payable"].sum()) if not monthly_gst_df.empty else 0.0
+    total_tds_deducted = float(monthly_gst_df["TDS_Deducted_PDL"].sum()) if not monthly_gst_df.empty else 0.0
+    gst_pending_pdl = float(monthly_gst_df["GST_Pending_PDL"].sum()) if not monthly_gst_df.empty else 0.0
+    net_bank_received = float(monthly_gst_df["Net_Bank_Received"].sum()) if not monthly_gst_df.empty else 0.0
     total_expenses = pd.to_numeric(purch_df["Total_Bill_Amount"], errors="coerce").sum() if not purch_df.empty else 0.0
-    you_owe_vendors = 0.0
-    closing_bal = amount_received - total_expenses
+    closing_bal = net_bank_received - total_expenses
 
     m1, m2, m3, m4, m5 = st.columns(5)
-    with m1: st.markdown(f'<div class="b-metric-card"><div style="display:flex; justify-content:space-between; color:#64748b; font-size:12px; font-weight:600;"><span>Total invoiced</span><span>📄</span></div><div style="font-size:23px; font-weight:800; margin:8px 0;">₹{total_invoiced:,.2f}</div><div style="font-size:11px; color:#10b981; font-weight:600;">↗ +0% vs last month</div></div>', unsafe_allow_html=True)
-    with m2: st.markdown(f'<div class="b-metric-card"><div style="display:flex; justify-content:space-between; color:#64748b; font-size:12px; font-weight:600;"><span>Amount received</span><span style="color:#10b981;">₹</span></div><div style="font-size:23px; font-weight:800; margin:8px 0;">₹{amount_received:,.2f}</div><div style="font-size:11px; color:#10b981; font-weight:600;">↗ +0% vs last month</div></div>', unsafe_allow_html=True)
-    with m3: st.markdown(f'<div class="b-metric-card"><div style="display:flex; justify-content:space-between; color:#64748b; font-size:12px; font-weight:600;"><span>Amount pending</span><span>🕒</span></div><div style="font-size:23px; font-weight:800; margin:8px 0;">₹{amount_pending:,.2f}</div><div style="font-size:11px; color:#ef4444; font-weight:600;">↘ +0% vs last month</div></div>', unsafe_allow_html=True)
-    with m4: st.markdown(f'<div class="b-metric-card"><div style="display:flex; justify-content:space-between; color:#64748b; font-size:12px; font-weight:600;"><span>Total expenses</span><span>🧾</span></div><div style="font-size:23px; font-weight:800; margin:8px 0;">₹{total_expenses:,.2f}</div><div style="font-size:11px; color:#ef4444; font-weight:600;">↗ +0% vs last month</div></div>', unsafe_allow_html=True)
-    with m5: st.markdown(f'<div class="b-metric-card"><div style="display:flex; justify-content:space-between; color:#64748b; font-size:12px; font-weight:600;"><span>You owe vendors</span><span style="color:#f59e0b;">₹</span></div><div style="font-size:23px; font-weight:800; margin:8px 0;">₹{you_owe_vendors:,.2f}</div><div style="font-size:11px; color:#f59e0b; font-weight:600;">Pending bills</div></div>', unsafe_allow_html=True)
+    with m1:
+        st.markdown(f"""
+        <div class="b-metric-card">
+            <div style="display:flex; justify-content:space-between; color:#64748b; font-size:12px; font-weight:600;"><span>Total invoiced</span><span>📄</span></div>
+            <div style="font-size:23px; font-weight:800; margin:8px 0;">₹{total_invoiced:,.2f}</div>
+            <div style="font-size:11px; color:#4f46e5; font-weight:600;">Taxable: ₹{total_taxable:,.2f}</div>
+        </div>
+        """, unsafe_allow_html=True)
+    with m2:
+        st.markdown(f"""
+        <div class="b-metric-card">
+            <div style="display:flex; justify-content:space-between; color:#64748b; font-size:12px; font-weight:600;"><span>Net bank received</span><span style="color:#10b981;">₹</span></div>
+            <div style="font-size:23px; font-weight:800; color:#0f766e; margin:8px 0;">₹{net_bank_received:,.2f}</div>
+            <div style="font-size:11px; color:#64748b; font-weight:600;">After 10% TDS: ₹{total_tds_deducted:,.2f}</div>
+        </div>
+        """, unsafe_allow_html=True)
+    with m3:
+        st.markdown(f"""
+        <div class="b-metric-card">
+            <div style="display:flex; justify-content:space-between; color:#64748b; font-size:12px; font-weight:600;"><span>GST pending (PDL)</span><span>🕒</span></div>
+            <div style="font-size:23px; font-weight:800; color:#d97706; margin:8px 0;">₹{gst_pending_pdl:,.2f}</div>
+            <div style="font-size:11px; color:#d97706; font-weight:600;">Due after GSTR-1 filing</div>
+        </div>
+        """, unsafe_allow_html=True)
+    with m4:
+        st.markdown(f"""
+        <div class="b-metric-card">
+            <div style="display:flex; justify-content:space-between; color:#64748b; font-size:12px; font-weight:600;"><span>Output GST payable</span><span>🏛️</span></div>
+            <div style="font-size:23px; font-weight:800; color:#4f46e5; margin:8px 0;">₹{total_gst_payable:,.2f}</div>
+            <div style="font-size:11px; color:#4f46e5; font-weight:600;">GSTR-3B tax liability</div>
+        </div>
+        """, unsafe_allow_html=True)
+    with m5:
+        st.markdown(f"""
+        <div class="b-metric-card">
+            <div style="display:flex; justify-content:space-between; color:#64748b; font-size:12px; font-weight:600;"><span>Total expenses</span><span>🧾</span></div>
+            <div style="font-size:23px; font-weight:800; margin:8px 0;">₹{total_expenses:,.2f}</div>
+            <div style="font-size:11px; color:#64748b; font-weight:600;">TDS Asset: ₹{total_tds_deducted:,.2f}</div>
+        </div>
+        """, unsafe_allow_html=True)
+
+    # --- MONTHLY GST SUMMARY SECTION (GSTR-1 & GSTR-3B READY) ---
+    st.markdown(f"""
+    <div class="b-gst-strip">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+            <div>
+                <div style="font-size:15px; font-weight:800; color:#1e1b4b;">📊 Monthly GST Filing Summary (GSTR-1 &amp; GSTR-3B Ready)</div>
+                <div style="font-size:12px; color:#4338ca;">Auto-calculated from Google Sheets (Sales tab) — Taxable Value, IGST/CGST/SGST, 10% PDL TDS &amp; Net Bank Payout</div>
+            </div>
+            <div style="display:flex; gap:18px; font-size:12.5px; font-weight:700;">
+                <span style="color:#0f172a;">Taxable: ₹{total_taxable:,.2f}</span>
+                <span style="color:#4f46e5;">GST Payable: ₹{total_gst_payable:,.2f}</span>
+                <span style="color:#b45309;">PDL TDS (10%): ₹{total_tds_deducted:,.2f}</span>
+                <span style="color:#0f766e;">Bank Net: ₹{net_bank_received:,.2f}</span>
+            </div>
+        </div>
+    </div>
+    """, unsafe_allow_html=True)
+
+    gst_h1, gst_h2 = st.columns([7, 3])
+    with gst_h1:
+        st.markdown("##### Month-Wise GST & Royalty Breakdown")
+    with gst_h2:
+        if st.button("🔄 Sync Summary to Google Sheets", type="primary", use_container_width=True, key="sync_gst_sum_btn"):
+            ok, msg = sync_monthly_gst_summary_to_sheet(sales_df)
+            if ok:
+                st.success(f"✅ {msg}")
+            else:
+                st.warning(f"⚠️ {msg}")
+
+    if not full_monthly_gst_df.empty:
+        disp_gst = full_monthly_gst_df.copy()
+        tot_summary_row = pd.DataFrame([{
+            "Month_Key": "TOTAL",
+            "Month": "Total (FY 2026-27)",
+            "Invoice_Count": int(disp_gst["Invoice_Count"].sum()),
+            "Taxable_Value": round(disp_gst["Taxable_Value"].sum(), 2),
+            "CGST": round(disp_gst["CGST"].sum(), 2),
+            "SGST": round(disp_gst["SGST"].sum(), 2),
+            "IGST": round(disp_gst["IGST"].sum(), 2),
+            "Total_GST_Payable": round(disp_gst["Total_GST_Payable"].sum(), 2),
+            "Total_Invoice_Value": round(disp_gst["Total_Invoice_Value"].sum(), 2),
+            "TDS_Deducted_PDL": round(disp_gst["TDS_Deducted_PDL"].sum(), 2),
+            "Net_Bank_Received": round(disp_gst["Net_Bank_Received"].sum(), 2),
+            "GST_Pending_PDL": round(disp_gst["GST_Pending_PDL"].sum(), 2),
+            "Filing_Status": "—"
+        }])
+        disp_gst = pd.concat([disp_gst, tot_summary_row], ignore_index=True)
+        disp_gst = disp_gst.rename(columns={
+            "Month": "Month",
+            "Invoice_Count": "Invoices",
+            "Taxable_Value": "Taxable (₹)",
+            "IGST": "IGST (₹)",
+            "Total_GST_Payable": "Total GST (₹)",
+            "Total_Invoice_Value": "Total Invoice (₹)",
+            "TDS_Deducted_PDL": "PDL TDS 10% (₹)",
+            "Net_Bank_Received": "Net Bank (₹)",
+            "GST_Pending_PDL": "GST Pending PDL (₹)",
+            "Filing_Status": "Status"
+        })
+        st.dataframe(
+            disp_gst[["Month", "Invoices", "Taxable (₹)", "IGST (₹)", "Total GST (₹)", "Total Invoice (₹)", "PDL TDS 10% (₹)", "Net Bank (₹)", "GST Pending PDL (₹)", "Status"]],
+            use_container_width=True,
+            hide_index=True
+        )
+    else:
+        st.info("No invoices recorded yet. Create a PDL Tax Invoice or Standard Invoice to see your Monthly GST Summary here.")
 
     st.markdown("<br>", unsafe_allow_html=True)
 
@@ -1475,9 +1684,9 @@ elif current_page == "Dashboard":
             <div style="display:flex; justify-content:space-between; align-items:center;">
                 <div>
                     <div style="font-size:15px; font-weight:700;">Cash flow overview</div>
-                    <div style="font-size:12px; color:#64748b;">Simple view of money in, money out and current balance</div>
+                    <div style="font-size:12px; color:#64748b;">Real bank cash in (after TDS &amp; pending GST), money out and current balance</div>
                 </div>
-                <span style="background:#f1f5f9; color:#475569; font-size:11px; padding:4px 10px; border-radius:8px; font-weight:600;">This month</span>
+                <span style="background:#f1f5f9; color:#475569; font-size:11px; padding:4px 10px; border-radius:8px; font-weight:600;">{dash_period}</span>
             </div>
             <div style="display:flex; justify-content:space-between; font-size:11.5px; color:#64748b; margin-top:18px;">
                 <span style="color:#10b981; font-weight:600;">Opening balance ₹0</span>
@@ -1487,12 +1696,12 @@ elif current_page == "Dashboard":
                 <div style="width:20%; background:#10b981; height:100%;"></div>
             </div>
             <div style="font-size:11px; color:#64748b; margin-bottom:18px;">
-                ● Opening &nbsp;&nbsp; ● Money in (paid invoices) &nbsp;&nbsp; ● Money out (expenses & bills) &nbsp;&nbsp; ● Closing
+                ● Opening &nbsp;&nbsp; ● Net bank in (after TDS) &nbsp;&nbsp; ● Money out (expenses &amp; bills) &nbsp;&nbsp; ● Closing
             </div>
             <hr style="border-color:#f1f5f9; margin:12px 0;">
             <div style="display:grid; grid-template-columns: repeat(4, 1fr); gap:10px; padding-top:4px;">
                 <div><div style="font-size:11px; color:#64748b;">Opening balance</div><div style="font-size:15px; font-weight:800;">₹0.00</div></div>
-                <div><div style="font-size:11px; color:#64748b;">Money in</div><div style="font-size:15px; font-weight:800; color:#2563eb;">₹{amount_received:,.2f}</div></div>
+                <div><div style="font-size:11px; color:#64748b;">Net bank in</div><div style="font-size:15px; font-weight:800; color:#2563eb;">₹{net_bank_received:,.2f}</div></div>
                 <div><div style="font-size:11px; color:#64748b;">Money out</div><div style="font-size:15px; font-weight:800; color:#d97706;">₹{total_expenses:,.2f}</div></div>
                 <div><div style="font-size:11px; color:#64748b;">Closing balance</div><div style="font-size:15px; font-weight:800; color:#10b981;">₹{closing_bal:,.2f}</div></div>
             </div>
@@ -1502,24 +1711,24 @@ elif current_page == "Dashboard":
     with ins_col:
         st.markdown(f"""
         <div class="b-section-box">
-            <div style="font-size:15px; font-weight:700;">Invoice & billing insights</div>
-            <div style="font-size:12px; color:#64748b; margin-bottom:14px;">High-level payment behavior and key clients</div>
+            <div style="font-size:15px; font-weight:700;">Invoice &amp; billing insights</div>
+            <div style="font-size:12px; color:#64748b; margin-bottom:14px;">High-level payment behavior and GST reimbursement tracker</div>
             <div style="display:grid; grid-template-columns: 1fr 1fr; gap:12px; margin-bottom:14px;">
                 <div style="border:1px solid #e2e8f0; border-radius:10px; padding:12px;">
-                    <div style="display:flex; justify-content:space-between; font-size:11px; color:#64748b;"><span>Paid vs unpaid</span><span>{len(sales_df)} paid • 0 unpaid</span></div>
+                    <div style="display:flex; justify-content:space-between; font-size:11px; color:#64748b;"><span>Bank vs GST Pending</span><span>{len(filtered_sales)} inv</span></div>
                     <div style="display:flex; justify-content:space-between; margin-top:12px; font-size:11.5px; font-weight:700;">
-                        <span style="color:#10b981;">₹{amount_received:,.2f} collected</span>
-                        <span style="color:#d97706; background:#fef3c7; padding:1px 6px; border-radius:4px;">₹0.00 pending</span>
+                        <span style="color:#10b981;">₹{net_bank_received:,.2f} bank</span>
+                        <span style="color:#d97706; background:#fef3c7; padding:1px 6px; border-radius:4px;">₹{gst_pending_pdl:,.2f} GST</span>
                     </div>
                 </div>
                 <div style="border:1px solid #e2e8f0; border-radius:10px; padding:12px;">
                     <div style="font-size:11px; color:#64748b;">Top clients</div>
-                    <div style="font-size:12px; color:#94a3b8; margin-top:10px;">{"PDL / Meesho / Amazon" if not sales_df.empty else "No clients yet"}</div>
+                    <div style="font-size:12px; color:#334155; font-weight:600; margin-top:10px;">{"PDL (Mumbai)" if not filtered_sales.empty else "No clients yet"}</div>
                 </div>
             </div>
             <div style="border-top:1px solid #f1f5f9; padding-top:12px; display:flex; justify-content:space-between; font-size:12px;">
-                <div><b>Largest pending invoices</b><div style="color:#94a3b8; font-size:11.5px; margin-top:4px;">No pending invoices</div></div>
-                <div style="color:#64748b; font-size:11.5px;">Top unpaid clients</div>
+                <div><b>Pending GST from PDL</b><div style="color:#d97706; font-weight:700; font-size:12px; margin-top:4px;">₹{gst_pending_pdl:,.2f} (Reimbursed after GSTR-1)</div></div>
+                <div style="color:#64748b; font-size:11.5px;">TDS Credit: ₹{total_tds_deducted:,.2f}</div>
             </div>
         </div>
         """, unsafe_allow_html=True)
@@ -1666,7 +1875,7 @@ elif current_page in ["Create Invoice", "Upload Invoice"]:
                     </div>
                     <hr style="margin:10px 0;">
                     <div style="display:flex; justify-content:space-between; align-items:center;">
-                        <div><div style="font-size:14px; font-weight:800;">Total Amount:</div><div style="font-size:10.5px; color:#64748b;">All taxes & charges included</div></div>
+                        <div><div style="font-size:14px; font-weight:800;">Total Amount:</div><div style="font-size:10.5px; color:#64748b;">All taxes &amp; charges included</div></div>
                         <div style="font-size:22px; font-weight:800; color:#4f46e5;">₹{final_grand_total:,.2f}</div>
                     </div>
                 </div>
@@ -1715,6 +1924,7 @@ elif current_page in ["Create Invoice", "Upload Invoice"]:
                     updated_s = pd.concat([sales_df, new_sale_row], ignore_index=True)
                     conn.update(worksheet="Sales", data=updated_s)
                     st.session_state.sales_df = updated_s
+                    sync_monthly_gst_summary_to_sheet(updated_s)
                     st.success(f"Invoice {inv_no_val} Saved to Google Sheets!")
                     st.session_state.page = "Invoices"
                     st.rerun()
@@ -1737,7 +1947,7 @@ elif current_page == "GSTR-1 Filing":
     f1, f2, f3, f4 = st.columns([3, 3, 3, 1])
     filing_type = f1.selectbox("Type of Filing *", ["Monthly", "Quarterly"], key="g1_type")
     months_list = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
-    sel_month = f2.selectbox("Month *", months_list, index=10, key="g1_month")
+    sel_month = f2.selectbox("Month *", months_list, index=11, key="g1_month")
     sel_year = f3.selectbox("Year *", ["2026", "2025", "2027"], index=0, key="g1_year")
     with f4:
         st.markdown("<div style='height:28px;'></div>", unsafe_allow_html=True)
@@ -1754,7 +1964,7 @@ elif current_page == "GSTR-1 Filing":
         <div class="b-plat-card-active">
             <div style="display:flex; justify-content:space-between;"><span class="pill-b2c">B2C • MONTHLY</span><span style="color:#10b981; font-weight:800;">✔</span></div>
             <div style="font-weight:700; font-size:15.5px; margin-top:4px;">🛍️ Meesho</div>
-            <div style="font-size:11.5px; color:#64748b; margin-top:4px;">From Meesho Supplier Panel → Payments → Tax Invoices & Reports.</div>
+            <div style="font-size:11.5px; color:#64748b; margin-top:4px;">From Meesho Supplier Panel → Payments → Tax Invoices &amp; Reports.</div>
         </div>
         """, unsafe_allow_html=True)
         with st.popover("✏️ Edit Data", use_container_width=True):
@@ -1883,7 +2093,7 @@ elif current_page == "GSTR-3B Filing":
     f1, f2, f3, f4 = st.columns([3, 3, 3, 1])
     filing_type_3b = f1.selectbox("Type of Filing *", ["Monthly", "Quarterly"], key="g3_type")
     months_list = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
-    sel_month_3b = f2.selectbox("Month *", months_list, index=10, key="g3_month")
+    sel_month_3b = f2.selectbox("Month *", months_list, index=11, key="g3_month")
     sel_year_3b = f3.selectbox("Year *", ["2026", "2025", "2027"], index=0, key="g3_year")
     with f4:
         st.markdown("<div style='height:28px;'></div>", unsafe_allow_html=True)
@@ -2189,7 +2399,6 @@ elif current_page == "Pricing":
             amz_ship_cost = a_r5.number_input("Shipping (₹)", min_value=0.0, value=65.0, step=5.0, key="amz_ship")
             amz_rto_buf = a_r6.number_input("Return/RTO Buffer (₹)", min_value=0.0, value=30.0, step=5.0, key="amz_rto")
 
-        # Determine price band index: 0 (<=300), 1 (301-500), 2 (501-1000), 3 (>1000)
         if amz_sp <= 300:
             band_idx = 0
         elif amz_sp <= 500:
@@ -2199,24 +2408,20 @@ elif current_page == "Pricing":
         else:
             band_idx = 3
 
-        # Referral Fee % (Books special rule: 0% up to Rs. 250)
         if amz_cat == "Books" and amz_sp <= 250:
             ref_pct = 0.0
         else:
             ref_pct = AMAZON_REFERRAL_FEES[amz_cat][band_idx]
         ref_fee = round(amz_sp * (ref_pct / 100.0), 2)
 
-        # Closing Fee
         easy_closing = [2.0, 23.0, 48.0, 79.0]
         self_closing = [20.0, 26.0, 51.0, 101.0]
         closing_fee = easy_closing[band_idx] if amz_ship_mode == "Easy Ship" else self_closing[band_idx]
 
-        # Amazon Total Fees + 18% GST on Fees
         amz_fees_base = round(ref_fee + closing_fee + amz_ship_cost, 2)
         gst_on_fees = round(amz_fees_base * 0.18, 2)
         total_amz_deduction = round(amz_fees_base + gst_on_fees, 2)
 
-        # Product GST & Net Settlement
         prod_taxable = round(amz_sp / (1.0 + (amz_gst_slab / 100.0)), 2) if amz_gst_slab > 0 else amz_sp
         prod_gst_amt = round(amz_sp - prod_taxable, 2)
         bank_settlement = round(amz_sp - total_amz_deduction, 2)
@@ -2306,7 +2511,6 @@ elif current_page == "Pricing":
             fk_ship_cost = f_r8.number_input("Shipping (₹)", min_value=0.0, value=default_fk_ship, step=5.0, key=f"fk_ship_{fk_zone}")
             fk_rto_buf = f_r9.number_input("Return/RTO Buffer (₹)", min_value=0.0, value=45.0, step=5.0, key="fk_rto")
 
-        # Flipkart Fixed Fee by Price Band & Tier (Bronze / Silver / Gold)
         if fk_sp <= 300:
             fk_fixed_fee = 16.0 if fk_tier == "Bronze" else (14.0 if fk_tier == "Silver" else 13.0)
         elif fk_sp <= 500:
@@ -2421,6 +2625,7 @@ elif current_page == "Connections":
     st.markdown("## 🤝 Marketplace & Database Connections")
     st.markdown('<div class="b-section-box">', unsafe_allow_html=True)
     st.checkbox("✅ Google Sheets Live Database (`GK_Collection_DB`)", value=True)
+    st.checkbox("✅ Auto Monthly GST Summary Tab (`Monthly_GST_Summary`)", value=True)
     st.checkbox("✅ PDL Royalty GST Tax Invoice Generator (18% IGST)", value=True)
     st.checkbox("✅ Monthly Rent Self-Invoice Generator (18% RCM)", value=True)
     st.checkbox("✅ Meesho Supplier B2C Excel/CSV Parser", value=True)
@@ -2441,6 +2646,8 @@ elif current_page == "Chat":
 
 elif current_page in ["Sales Reports", "Tax Reports", "Billing", "Revenue - Sources", "Revenue - Reports", "Revenue - AI Summary"]:
     st.markdown(f"## 📈 {current_page}")
+    st.write("**Monthly GST Summary (Auto-Calculated)**")
+    st.dataframe(build_monthly_gst_summary(sales_df), use_container_width=True, hide_index=True)
     st.write("**Channel-Wise Revenue & Tax Breakdown**")
     st.dataframe(sales_df, use_container_width=True)
 
