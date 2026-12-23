@@ -173,7 +173,7 @@ def sync_monthly_gst_summary_to_sheet(df_sales, status_overrides=None):
         st.session_state.gst_status_map = merged_status_map
         return True, "Monthly_GST_Summary synced to Google Sheets!"
     except Exception as e:
-        return False, f"Google Sheet mein 'Monthly_GST_Summary' tab pehle banayein. ({e})"
+        return False, f"Please create the 'Monthly_GST_Summary' tab in your Google Sheet first. ({e})"
 
 def build_gst_summary_table_html(df_summary):
     """Builds a color-coded, bold HTML table for the Month-Wise GST & Royalty Breakdown card."""
@@ -423,10 +423,10 @@ def save_profile_to_sheet(prof):
         prof["synced"] = True
         st.session_state.account_profile = prof
         if photo_str and not sheet_photo:
-            return True, "Profile (ID & Password) Google Sheet ('Profile' tab) mein save ho gaya! (Photo size bada hone ke kaaran sirf session mein rakha gaya hai.)"
-        return True, "Account Profile (ID, Password & Photo) Google Sheet ('Profile' tab) mein save ho gaya!"
+            return True, "Profile (ID & Password) saved to Google Sheets ('Profile' tab)! (Photo kept in session only due to size limit.)"
+        return True, "Account Profile (ID, Password & Photo) saved to Google Sheets ('Profile' tab)!"
     except Exception as e:
-        return False, f"Google Sheet mein 'Profile' tab pehle banayein. ({e})"
+        return False, f"Please create the 'Profile' tab in your Google Sheet first. ({e})"
 
 if "db_initialized" not in st.session_state:
     st.session_state.sales_df = fetch_sheet_once("Sales", sales_cols)
@@ -517,7 +517,7 @@ if "saved_reports" not in st.session_state:
     st.session_state.saved_reports = []
 if "chat_history" not in st.session_state:
     st.session_state.chat_history = [
-        {"role": "assistant", "text": "Namaste! Main Billoora AI Assistant hoon. Aap mujhse GSTR-1, GSTR-3B, PDL Royalty Invoice ya Rent RCM Self-Invoice ke baare mein pooch sakte hain."}
+        {"role": "assistant", "text": "Hello! I am the BILLORA AI Assistant. You can ask me about GSTR-1, GSTR-3B, PDL Royalty Invoices, or Rent RCM Self-Invoices."}
     ]
 
 # --- HELPER 1: PDL GST TAX INVOICE (HTML & PDF) ---
@@ -1633,6 +1633,15 @@ if _lock_enabled and not st.session_state.get("is_authenticated", False):
             padding: 24px 26px 22px 26px !important;
             box-shadow: 0 12px 32px rgba(15, 23, 42, 0.08) !important;
         }
+        div[data-testid="stFormSubmitButton"] > button {
+            background: linear-gradient(90deg, #4f46e5 0%, #7c3aed 100%) !important;
+            color: #ffffff !important;
+            border: none !important;
+            border-radius: 10px !important;
+            font-weight: 700 !important;
+            padding: 10px 18px !important;
+            box-shadow: 0 4px 12px rgba(79, 70, 229, 0.28) !important;
+        }
     </style>
     """, unsafe_allow_html=True)
 
@@ -1667,16 +1676,16 @@ if _lock_enabled and not st.session_state.get("is_authenticated", False):
                 st.session_state.is_authenticated = True
                 st.rerun()
             else:
-                st.error("❌ Galat Login ID ya Password! Dobara check karein.")
+                st.error("❌ Invalid Login ID or Password. Please try again.")
 
         st.markdown('<div style="height:8px;"></div>', unsafe_allow_html=True)
         lc1, lc2 = st.columns([5.8, 4.2])
         with lc1:
-            with st.expander("❓ Password bhool gaye?"):
+            with st.expander("❓ Forgot Password?"):
                 st.caption(
-                    "1. Apni Google Sheet (`GK_Collection_DB`) mein **Profile** tab kholein.\n\n"
-                    "2. **`Password_Hash`** cell ko delete (blank) kar dein.\n\n"
-                    "3. Right side wale **🔄 Refresh Sheet** button par click karein — app unlock ho jayega aur aap naya password set kar sakte hain."
+                    "1. Open the **Profile** tab in your Google Sheet (`GK_Collection_DB`).\n\n"
+                    "2. Clear (delete) the **`Password_Hash`** cell.\n\n"
+                    "3. Click **🔄 Refresh Sheet** on the right — the app will unlock so you can set a new password."
                 )
         with lc2:
             if st.button("🔄 Refresh Sheet", key="login_refresh_prof", use_container_width=True):
@@ -1956,7 +1965,7 @@ if current_page == "Rent Self-Invoice":
 # ==============================================================================
 elif current_page == "PDL Tax Invoice":
     st.markdown("## 🎵 PDL Royalty GST Tax Invoice")
-    st.caption("GK Maina Music → Phonographic Digital Ltd. (Mumbai) | Har invoice Google Sheets (Sales + Monthly_GST_Summary) mein save hoga aur PDF/Print ready milega.")
+    st.caption("GK Maina Music → Phonographic Digital Ltd. (Mumbai) | Every invoice auto-saves to Google Sheets (Sales + Monthly_GST_Summary) and is PDF/Print ready.")
 
     with st.container():
         st.markdown('<div class="invoice-card-wrapper">', unsafe_allow_html=True)
@@ -2019,7 +2028,7 @@ elif current_page == "PDL Tax Invoice":
             bank_ifsc = bk4.text_input("IFSC Code", value="SBIN0003776")
 
         sig_file = st.file_uploader(
-            "✍️ Upload Signature (PNG/JPG) — ya GitHub mein 'signature.png' rakhein",
+            "✍️ Upload Signature (PNG/JPG) — or keep 'signature.png' in your repo",
             type=["png", "jpg", "jpeg"],
             key="pdl_sig_up"
         )
@@ -2039,7 +2048,7 @@ elif current_page == "PDL Tax Invoice":
                 <div><div style="font-size:11.5px; color:#64748b;">Total Invoice Value</div><div style="font-size:22px; font-weight:800; color:#0f766e;">₹{p_total:,.2f}</div></div>
                 <div><div style="font-size:11.5px; color:#64748b;">Net Bank Payout (after 10% TDS ₹{est_tds:,.0f})</div><div style="font-size:18px; font-weight:700; color:#334155;">₹{est_net_royalty:,.2f}</div></div>
             </div>
-            <div style="font-size:11px; color:#64748b; margin-top:8px;">Note: TDS (10%) invoice par minus nahi hota; PDL payout ke waqt khud kaat kar aapke PAN par jama karta hai. IGST ₹{p_igst:,.2f} GSTR-1 file hone ke baad PDL reimburse karega.</div>
+            <div style="font-size:11px; color:#64748b; margin-top:8px;">Note: TDS (10%) is not deducted on the invoice; PDL deducts and deposits it against your PAN during payout. IGST of ₹{p_igst:,.2f} is reimbursed by PDL after GSTR-1 filing.</div>
         </div>
         """, unsafe_allow_html=True)
 
@@ -2097,9 +2106,9 @@ elif current_page == "PDL Tax Invoice":
                 st.session_state.sales_df = updated_s
                 ok, _ = sync_monthly_gst_summary_to_sheet(updated_s)
                 if ok:
-                    st.success(f"✅ Invoice {p_inv_no} Google Sheets (Sales + Monthly_GST_Summary) mein save ho gaya!")
+                    st.success(f"✅ Invoice {p_inv_no} saved to Google Sheets (Sales + Monthly_GST_Summary)!")
                 else:
-                    st.success(f"✅ Invoice {p_inv_no} Google Sheets (Sales tab) mein save ho gaya!")
+                    st.success(f"✅ Invoice {p_inv_no} saved to Google Sheets (Sales tab)!")
 
         with btn2:
             if HAS_REPORTLAB:
@@ -2366,7 +2375,7 @@ elif current_page == "Dashboard":
                 '<span style="font-size:18px;">✅</span>'
                 '<div>'
                 '<div class="gst-status-bar-title">Update GST Filing Status</div>'
-                '<div class="gst-status-bar-sub">Yahan Filed / Pending select karein → Google Sheet mein auto-update hoga</div>'
+                '<div class="gst-status-bar-sub">Select Filed or Pending here to auto-update your Google Sheet</div>'
                 '</div></div>',
                 unsafe_allow_html=True
             )
@@ -2389,7 +2398,7 @@ elif current_page == "Dashboard":
                     status_overrides={sel_m_key: sel_new_status, sel_m_label: sel_new_status}
                 )
                 if ok:
-                    st.session_state.gst_flash_msg = ("success", f"{sel_m_label} status '{sel_new_status}' update ho gaya (Dashboard + Google Sheet dono mein)!")
+                    st.session_state.gst_flash_msg = ("success", f"{sel_m_label} status updated to '{sel_new_status}' on both Dashboard and Google Sheets!")
                 else:
                     st.session_state.gst_flash_msg = ("warning", msg)
                 st.rerun()
@@ -3457,7 +3466,7 @@ elif current_page == "Chat":
     q = st.chat_input("Ask about GSTR-1 JSON, HSN/SAC codes, Rent RCM, or PDL Royalty GST...")
     if q:
         st.session_state.chat_history.append({"role": "user", "text": q})
-        reply = "Music royalty (PDL) par SAC 997332 (18% IGST) lagta hai. Unregistered landlord ke commercial rent par SAC 997212 (18% RCM) lagta hai jiska ITC GSTR-3B Table 4(A)(3) mein claim hota hai."
+        reply = "Music royalty (PDL) uses SAC 997332 (18% IGST). Commercial rent from an unregistered landlord uses SAC 997212 (18% RCM), with eligible ITC claimed in GSTR-3B Table 4(A)(3)."
         st.session_state.chat_history.append({"role": "assistant", "text": reply})
         st.rerun()
 
@@ -3472,7 +3481,7 @@ elif current_page == "Account Profile":
     ap_h1, ap_h2 = st.columns([8, 2])
     with ap_h1:
         st.markdown("## 👤 Account Profile & Login Details")
-        st.caption("Apna profile photo, naam, login ID aur password yahan set / update karein — sab kuch Google Sheet ('Profile' tab) mein save hoga.")
+        st.caption("Set or update your profile photo, name, Login ID, and password here — all changes sync to your Google Sheet ('Profile' tab).")
     with ap_h2:
         if st.button("← Back to Dashboard", use_container_width=True, key="ap_back_dash"):
             st.session_state.page = "Dashboard"
@@ -3551,9 +3560,9 @@ elif current_page == "Account Profile":
             f_pwd2 = p2.text_input("Confirm Password / PIN", value="", type="password", placeholder=pwd_placeholder)
             if st.form_submit_button("💾 Save Profile (ID & Password) to Google Sheets", type="primary", use_container_width=True):
                 if not f_name.strip() or not f_login.strip():
-                    st.warning("Full Name aur Login ID zaroori hai.")
+                    st.warning("Full Name and Login ID are required.")
                 elif f_pwd != f_pwd2:
-                    st.error("Password aur Confirm Password match nahi kar rahe.")
+                    st.error("Password and Confirm Password do not match.")
                 else:
                     updated_prof = dict(st.session_state.account_profile)
                     updated_prof["full_name"] = f_name.strip()
@@ -3566,7 +3575,7 @@ elif current_page == "Account Profile":
                     ok_s, msg_s = save_profile_to_sheet(updated_prof)
                     st.session_state.profile_flash_msg = ("success" if ok_s else "warning", msg_s)
                     st.rerun()
-        st.caption("🔒 Security: Aapka password SHA-256 encrypted hash (`Password_Hash`) ke roop mein Google Sheet (`Profile` tab) mein safe store hota hai. Password save hote hi app khulne par Login Lock Screen apne-aap active ho jati hai.")
+        st.caption("🔒 Security: Your password is stored securely as a SHA-256 hash (`Password_Hash`) in the Google Sheet (`Profile` tab). Saving a password automatically activates the Login Lock Screen on startup.")
         if has_pwd:
             if st.button("🔒 Lock App Now (Test Login Screen)", use_container_width=True, key="ap_test_lock_btn"):
                 st.session_state.is_authenticated = False
@@ -3577,7 +3586,7 @@ elif current_page == "My Businesses":
     mb_h1, mb_h2 = st.columns([8, 2])
     with mb_h1:
         st.markdown("## 🏢 My Businesses & Branches Manager")
-        st.caption("Apne sabhi businesses (GK Maina Music, GK Collection, ya naya business) yahan add, edit aur manage karein.")
+        st.caption("Add, edit, and manage all your businesses (GK Maina Music, GK Collection, or new ventures) here.")
     with mb_h2:
         if st.button("← Back to Dashboard", use_container_width=True, key="mb_back_dash"):
             st.session_state.page = "Dashboard"
@@ -3633,7 +3642,7 @@ elif current_page == "My Businesses":
                                 st.session_state.additional_biz_address = b["Branch_Address"]
                             st.session_state.biz_email = b.get("Email", st.session_state.biz_email)
                             st.session_state.biz_phone = b.get("Phone", st.session_state.biz_phone)
-                            st.success(f"✅ {b['Name']} default business set ho gaya!")
+                            st.success(f"✅ {b['Name']} is now set as your default business!")
                             st.rerun()
                     with ba3:
                         if len(biz_list) > 1:
@@ -3671,7 +3680,7 @@ elif current_page == "My Businesses":
                 if not nb_name.strip():
                     st.warning("Please enter Business Name.")
                 elif any(x["Name"].lower() == nb_name.strip().lower() for x in st.session_state.businesses_profiles):
-                    st.warning("Yeh business naam pehle se exist karta hai.")
+                    st.warning("This business name already exists.")
                 else:
                     st.session_state.businesses_profiles.append({
                         "Name": nb_name.strip(),
@@ -3683,7 +3692,7 @@ elif current_page == "My Businesses":
                         "Email": nb_email.strip(),
                         "Phone": nb_phone.strip()
                     })
-                    st.success(f"✅ '{nb_name.strip()}' add ho gaya! Ab yeh Dashboard dropdown mein bhi dikhega.")
+                    st.success(f"✅ '{nb_name.strip()}' added! It is now available in the Dashboard business dropdown.")
                     st.rerun()
         st.markdown('</div>', unsafe_allow_html=True)
 
