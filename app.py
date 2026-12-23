@@ -4,6 +4,7 @@ import json
 import io
 import os
 import base64
+import html
 from datetime import date
 from streamlit_gsheets import GSheetsConnection
 
@@ -127,6 +128,88 @@ def sync_monthly_gst_summary_to_sheet(df_sales):
         return True, "Monthly_GST_Summary synced to Google Sheets!"
     except Exception as e:
         return False, f"Google Sheet mein 'Monthly_GST_Summary' tab pehle banayein. ({e})"
+
+def build_gst_summary_table_html(df_summary):
+    """Builds a color-coded, bold HTML table for the Month-Wise GST & Royalty Breakdown card."""
+    rows_html = []
+    for idx, r in df_summary.iterrows():
+        month_txt = html.escape(str(r["Month"]))
+        inv_cnt = int(r["Invoice_Count"])
+        taxable = float(r["Taxable_Value"])
+        igst = float(r["IGST"])
+        tot_gst = float(r["Total_GST_Payable"])
+        tot_inv = float(r["Total_Invoice_Value"])
+        tds_amt = float(r["TDS_Deducted_PDL"])
+        net_bank = float(r["Net_Bank_Received"])
+        gst_pend = float(r["GST_Pending_PDL"])
+        status_raw = str(r.get("Filing_Status", "Pending")).strip()
+        status_esc = html.escape(status_raw)
+        if "filed" in status_raw.lower():
+            status_cell = f'<span class="gst-badge-filed">✓ {status_esc}</span>'
+        else:
+            status_cell = f'<span class="gst-badge-pending">● {status_esc}</span>'
+        row_cls = "gst-row-even" if idx % 2 == 1 else "gst-row-odd"
+        rows_html.append(
+            f'<tr class="{row_cls}">'
+            f'<td class="gst-col-month">{month_txt}</td>'
+            f'<td class="gst-col-center"><span class="gst-inv-pill">{inv_cnt}</span></td>'
+            f'<td class="gst-col-taxable">₹{taxable:,.2f}</td>'
+            f'<td class="gst-col-igst">₹{igst:,.2f}</td>'
+            f'<td class="gst-col-totgst">₹{tot_gst:,.2f}</td>'
+            f'<td class="gst-col-total">₹{tot_inv:,.2f}</td>'
+            f'<td class="gst-col-tds">₹{tds_amt:,.2f}</td>'
+            f'<td class="gst-col-net">₹{net_bank:,.2f}</td>'
+            f'<td class="gst-col-pend">₹{gst_pend:,.2f}</td>'
+            f'<td class="gst-col-center">{status_cell}</td>'
+            f'</tr>'
+        )
+
+    tot_inv_cnt = int(df_summary["Invoice_Count"].sum())
+    tot_taxable = float(df_summary["Taxable_Value"].sum())
+    tot_igst = float(df_summary["IGST"].sum())
+    tot_gst_sum = float(df_summary["Total_GST_Payable"].sum())
+    tot_inv_val = float(df_summary["Total_Invoice_Value"].sum())
+    tot_tds = float(df_summary["TDS_Deducted_PDL"].sum())
+    tot_net = float(df_summary["Net_Bank_Received"].sum())
+    tot_pend = float(df_summary["GST_Pending_PDL"].sum())
+
+    total_row_html = (
+        '<tr class="gst-total-row">'
+        '<td class="gst-col-month">Total (FY 2026-27)</td>'
+        f'<td class="gst-col-center"><span class="gst-inv-pill-total">{tot_inv_cnt}</span></td>'
+        f'<td class="gst-col-taxable">₹{tot_taxable:,.2f}</td>'
+        f'<td class="gst-col-igst">₹{tot_igst:,.2f}</td>'
+        f'<td class="gst-col-totgst">₹{tot_gst_sum:,.2f}</td>'
+        f'<td class="gst-col-total">₹{tot_inv_val:,.2f}</td>'
+        f'<td class="gst-col-tds">₹{tot_tds:,.2f}</td>'
+        f'<td class="gst-col-net-total">₹{tot_net:,.2f}</td>'
+        f'<td class="gst-col-pend">₹{tot_pend:,.2f}</td>'
+        '<td class="gst-col-center"><span class="gst-dash">—</span></td>'
+        '</tr>'
+    )
+
+    body_str = "".join(rows_html) + total_row_html
+    return (
+        '<div class="gst-fancy-wrap">'
+        '<div class="gst-fancy-scroll">'
+        '<table class="gst-fancy-table">'
+        '<thead><tr>'
+        '<th style="text-align:left;">Month</th>'
+        '<th style="text-align:center;">Invoices</th>'
+        '<th style="text-align:right;">Taxable (₹)</th>'
+        '<th style="text-align:right;">IGST (₹)</th>'
+        '<th style="text-align:right;">Total GST (₹)</th>'
+        '<th style="text-align:right;">Total Invoice (₹)</th>'
+        '<th style="text-align:right;">PDL TDS 10% (₹)</th>'
+        '<th style="text-align:right;">Net Bank (₹)</th>'
+        '<th style="text-align:right;">GST Pending PDL (₹)</th>'
+        '<th style="text-align:center;">Status</th>'
+        '</tr></thead>'
+        f'<tbody>{body_str}</tbody>'
+        '</table>'
+        '</div>'
+        '</div>'
+    )
 
 if "db_initialized" not in st.session_state:
     st.session_state.sales_df = fetch_sheet_once("Sales", sales_cols)
@@ -930,11 +1013,192 @@ st.markdown("""
         height: 100%;
     }
     .b-gst-strip {
-        background: linear-gradient(90deg, #eef2ff 0%, #f5f3ff 100%);
+        background: linear-gradient(90deg, #eef2ff 0%, #f5f3ff 65%, #ecfdf5 100%);
         border: 1.5px solid #c7d2fe;
+        border-left: 5px solid #4f46e5;
         border-radius: 14px;
-        padding: 16px 20px;
-        margin: 14px 0 18px 0;
+        padding: 15px 20px;
+        margin: 16px 0 18px 0;
+        box-shadow: 0 3px 12px rgba(79, 70, 229, 0.06);
+    }
+    .gst-strip-pill {
+        display: inline-flex;
+        align-items: center;
+        padding: 5px 12px;
+        border-radius: 999px;
+        font-size: 12.5px;
+        font-weight: 800;
+        white-space: nowrap;
+        font-variant-numeric: tabular-nums;
+    }
+    .gst-section-hdr {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 6px 0 4px 0;
+    }
+    .gst-hdr-icon {
+        width: 40px;
+        height: 40px;
+        border-radius: 11px;
+        background: linear-gradient(135deg, #4338ca 0%, #7c3aed 100%);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 19px;
+        box-shadow: 0 4px 12px rgba(79, 70, 229, 0.25);
+        flex-shrink: 0;
+    }
+    .gst-hdr-title {
+        font-size: 19.5px;
+        font-weight: 800;
+        letter-spacing: -0.2px;
+        line-height: 1.2;
+        background: linear-gradient(90deg, #312e81 0%, #4f46e5 55%, #7c3aed 100%);
+        -webkit-background-clip: text;
+        -webkit-text-fill-color: transparent;
+        color: #3730a3;
+    }
+    .gst-hdr-badge {
+        background: #eef2ff;
+        color: #4338ca;
+        border: 1px solid #c7d2fe;
+        font-size: 11px;
+        font-weight: 800;
+        padding: 2px 10px;
+        border-radius: 999px;
+        letter-spacing: 0.3px;
+        text-transform: uppercase;
+    }
+    .gst-hdr-sub {
+        font-size: 12.5px;
+        font-weight: 600;
+        color: #475569;
+        margin-top: 2px;
+    }
+    .gst-fancy-wrap {
+        background: #ffffff;
+        border: 1.5px solid #c7d2fe;
+        border-radius: 15px;
+        overflow: hidden;
+        box-shadow: 0 8px 24px rgba(79, 70, 229, 0.09);
+        margin: 8px 0 8px 0;
+    }
+    .gst-fancy-scroll {
+        overflow-x: auto;
+        width: 100%;
+    }
+    table.gst-fancy-table {
+        width: 100% !important;
+        margin: 0 !important;
+        border-collapse: collapse !important;
+        border: none !important;
+        font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif !important;
+    }
+    table.gst-fancy-table thead {
+        background: linear-gradient(90deg, #312e81 0%, #4f46e5 52%, #7c3aed 100%) !important;
+    }
+    table.gst-fancy-table thead tr {
+        background: transparent !important;
+        border: none !important;
+    }
+    table.gst-fancy-table thead th {
+        background: transparent !important;
+        color: #ffffff !important;
+        font-size: 11.5px !important;
+        font-weight: 800 !important;
+        letter-spacing: 0.45px;
+        text-transform: uppercase;
+        padding: 14px 14px !important;
+        white-space: nowrap;
+        border: none !important;
+        border-bottom: 2px solid #1e1b4b !important;
+    }
+    table.gst-fancy-table tbody tr {
+        border: none !important;
+        border-bottom: 1px solid #e2e8f0 !important;
+        transition: background-color 0.15s ease;
+    }
+    table.gst-fancy-table tbody tr.gst-row-odd { background-color: #ffffff !important; }
+    table.gst-fancy-table tbody tr.gst-row-even { background-color: #f8faff !important; }
+    table.gst-fancy-table tbody tr:hover { background-color: #eef2ff !important; }
+    table.gst-fancy-table tbody td {
+        padding: 13px 14px !important;
+        font-size: 13.5px !important;
+        vertical-align: middle !important;
+        white-space: nowrap;
+        border: none !important;
+        font-variant-numeric: tabular-nums;
+    }
+    .gst-col-center { text-align: center !important; }
+    .gst-col-month { font-weight: 800 !important; color: #312e81 !important; text-align: left !important; }
+    .gst-col-taxable { font-weight: 800 !important; color: #0f172a !important; text-align: right !important; }
+    .gst-col-igst { font-weight: 700 !important; color: #4338ca !important; text-align: right !important; }
+    .gst-col-totgst { font-weight: 800 !important; color: #6d28d9 !important; text-align: right !important; }
+    .gst-col-total { font-weight: 800 !important; color: #1d4ed8 !important; text-align: right !important; }
+    .gst-col-tds { font-weight: 800 !important; color: #b45309 !important; text-align: right !important; }
+    .gst-col-net {
+        font-weight: 800 !important;
+        color: #047857 !important;
+        background-color: rgba(16, 185, 129, 0.08) !important;
+        text-align: right !important;
+    }
+    .gst-col-net-total {
+        font-weight: 800 !important;
+        color: #065f46 !important;
+        background-color: rgba(16, 185, 129, 0.18) !important;
+        text-align: right !important;
+    }
+    .gst-col-pend { font-weight: 800 !important; color: #d97706 !important; text-align: right !important; }
+    .gst-inv-pill {
+        display: inline-block;
+        background: #eef2ff;
+        color: #4338ca;
+        border: 1px solid #c7d2fe;
+        font-weight: 800;
+        font-size: 12.5px;
+        padding: 3px 11px;
+        border-radius: 999px;
+    }
+    .gst-inv-pill-total {
+        display: inline-block;
+        background: #4338ca;
+        color: #ffffff;
+        font-weight: 800;
+        font-size: 12.5px;
+        padding: 3px 11px;
+        border-radius: 999px;
+    }
+    .gst-badge-pending {
+        display: inline-block;
+        background: #fef3c7;
+        color: #92400e;
+        border: 1px solid #fbbf24;
+        font-weight: 800;
+        font-size: 12px;
+        padding: 4px 12px;
+        border-radius: 999px;
+    }
+    .gst-badge-filed {
+        display: inline-block;
+        background: #dcfce7;
+        color: #166534;
+        border: 1px solid #4ade80;
+        font-weight: 800;
+        font-size: 12px;
+        padding: 4px 12px;
+        border-radius: 999px;
+    }
+    .gst-dash { color: #64748b; font-weight: 800; }
+    table.gst-fancy-table tbody tr.gst-total-row {
+        background: linear-gradient(90deg, #e0e7ff 0%, #ede9fe 65%, #d1fae5 100%) !important;
+        border-top: 2.5px solid #4f46e5 !important;
+        border-bottom: none !important;
+    }
+    table.gst-fancy-table tbody tr.gst-total-row td {
+        font-size: 14px !important;
+        font-weight: 800 !important;
+        padding: 14px 14px !important;
     }
     .b-plat-card {
         background: #ffffff;
@@ -1609,27 +1873,39 @@ elif current_page == "Dashboard":
         """, unsafe_allow_html=True)
 
     # --- MONTHLY GST SUMMARY SECTION (GSTR-1 & GSTR-3B READY) ---
-    st.markdown(f"""
-    <div class="b-gst-strip">
-        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
-            <div>
-                <div style="font-size:15px; font-weight:800; color:#1e1b4b;">📊 Monthly GST Filing Summary (GSTR-1 &amp; GSTR-3B Ready)</div>
-                <div style="font-size:12px; color:#4338ca;">Auto-calculated from Google Sheets (Sales tab) — Taxable Value, IGST/CGST/SGST, 10% PDL TDS &amp; Net Bank Payout</div>
-            </div>
-            <div style="display:flex; gap:18px; font-size:12.5px; font-weight:700;">
-                <span style="color:#0f172a;">Taxable: ₹{total_taxable:,.2f}</span>
-                <span style="color:#4f46e5;">GST Payable: ₹{total_gst_payable:,.2f}</span>
-                <span style="color:#b45309;">PDL TDS (10%): ₹{total_tds_deducted:,.2f}</span>
-                <span style="color:#0f766e;">Bank Net: ₹{net_bank_received:,.2f}</span>
-            </div>
-        </div>
-    </div>
-    """, unsafe_allow_html=True)
+    strip_html = (
+        '<div class="b-gst-strip">'
+        '<div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">'
+        '<div>'
+        '<div style="font-size:15.5px; font-weight:800; color:#1e1b4b;">📊 Monthly GST Filing Summary (GSTR-1 &amp; GSTR-3B Ready)</div>'
+        '<div style="font-size:12px; font-weight:600; color:#4338ca; margin-top:2px;">Auto-calculated from Google Sheets (Sales tab) — Taxable Value, IGST/CGST/SGST, 10% PDL TDS &amp; Net Bank Payout</div>'
+        '</div>'
+        '<div style="display:flex; flex-wrap:wrap; gap:8px;">'
+        f'<span class="gst-strip-pill" style="background:#f1f5f9; color:#0f172a; border:1px solid #cbd5e1;">Taxable: ₹{total_taxable:,.2f}</span>'
+        f'<span class="gst-strip-pill" style="background:#eef2ff; color:#4338ca; border:1px solid #c7d2fe;">GST Payable: ₹{total_gst_payable:,.2f}</span>'
+        f'<span class="gst-strip-pill" style="background:#fef3c7; color:#b45309; border:1px solid #fcd34d;">PDL TDS (10%): ₹{total_tds_deducted:,.2f}</span>'
+        f'<span class="gst-strip-pill" style="background:#dcfce7; color:#047857; border:1px solid #86efac;">Bank Net: ₹{net_bank_received:,.2f}</span>'
+        '</div></div></div>'
+    )
+    st.markdown(strip_html, unsafe_allow_html=True)
 
-    gst_h1, gst_h2 = st.columns([7, 3])
+    gst_h1, gst_h2 = st.columns([7.2, 2.8])
     with gst_h1:
-        st.markdown("##### Month-Wise GST & Royalty Breakdown")
+        months_badge = f"{len(full_monthly_gst_df)} Month{'s' if len(full_monthly_gst_df) != 1 else ''}" if not full_monthly_gst_df.empty else "No Data"
+        hdr_html = (
+            '<div class="gst-section-hdr">'
+            '<div class="gst-hdr-icon">📅</div>'
+            '<div>'
+            '<div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">'
+            '<span class="gst-hdr-title">Month-Wise GST &amp; Royalty Breakdown</span>'
+            f'<span class="gst-hdr-badge">{months_badge}</span>'
+            '</div>'
+            '<div class="gst-hdr-sub">Live monthly summary of invoices, GST payable, 10% PDL TDS &amp; net bank payout</div>'
+            '</div></div>'
+        )
+        st.markdown(hdr_html, unsafe_allow_html=True)
     with gst_h2:
+        st.markdown('<div style="height:8px;"></div>', unsafe_allow_html=True)
         if st.button("🔄 Sync Summary to Google Sheets", type="primary", use_container_width=True, key="sync_gst_sum_btn"):
             ok, msg = sync_monthly_gst_summary_to_sheet(sales_df)
             if ok:
@@ -1638,40 +1914,7 @@ elif current_page == "Dashboard":
                 st.warning(f"⚠️ {msg}")
 
     if not full_monthly_gst_df.empty:
-        disp_gst = full_monthly_gst_df.copy()
-        tot_summary_row = pd.DataFrame([{
-            "Month_Key": "TOTAL",
-            "Month": "Total (FY 2026-27)",
-            "Invoice_Count": int(disp_gst["Invoice_Count"].sum()),
-            "Taxable_Value": round(disp_gst["Taxable_Value"].sum(), 2),
-            "CGST": round(disp_gst["CGST"].sum(), 2),
-            "SGST": round(disp_gst["SGST"].sum(), 2),
-            "IGST": round(disp_gst["IGST"].sum(), 2),
-            "Total_GST_Payable": round(disp_gst["Total_GST_Payable"].sum(), 2),
-            "Total_Invoice_Value": round(disp_gst["Total_Invoice_Value"].sum(), 2),
-            "TDS_Deducted_PDL": round(disp_gst["TDS_Deducted_PDL"].sum(), 2),
-            "Net_Bank_Received": round(disp_gst["Net_Bank_Received"].sum(), 2),
-            "GST_Pending_PDL": round(disp_gst["GST_Pending_PDL"].sum(), 2),
-            "Filing_Status": "—"
-        }])
-        disp_gst = pd.concat([disp_gst, tot_summary_row], ignore_index=True)
-        disp_gst = disp_gst.rename(columns={
-            "Month": "Month",
-            "Invoice_Count": "Invoices",
-            "Taxable_Value": "Taxable (₹)",
-            "IGST": "IGST (₹)",
-            "Total_GST_Payable": "Total GST (₹)",
-            "Total_Invoice_Value": "Total Invoice (₹)",
-            "TDS_Deducted_PDL": "PDL TDS 10% (₹)",
-            "Net_Bank_Received": "Net Bank (₹)",
-            "GST_Pending_PDL": "GST Pending PDL (₹)",
-            "Filing_Status": "Status"
-        })
-        st.dataframe(
-            disp_gst[["Month", "Invoices", "Taxable (₹)", "IGST (₹)", "Total GST (₹)", "Total Invoice (₹)", "PDL TDS 10% (₹)", "Net Bank (₹)", "GST Pending PDL (₹)", "Status"]],
-            use_container_width=True,
-            hide_index=True
-        )
+        st.markdown(build_gst_summary_table_html(full_monthly_gst_df), unsafe_allow_html=True)
     else:
         st.info("No invoices recorded yet. Create a PDL Tax Invoice or Standard Invoice to see your Monthly GST Summary here.")
 
