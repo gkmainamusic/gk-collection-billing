@@ -5,6 +5,8 @@ import io
 import os
 import base64
 import html
+import hashlib
+import hmac
 from datetime import date
 from streamlit_gsheets import GSheetsConnection
 
@@ -34,6 +36,7 @@ gst_summary_cols = [
     "Total_GST_Payable", "Total_Invoice_Value", "TDS_Deducted_PDL",
     "Net_Bank_Received", "GST_Pending_PDL", "Filing_Status"
 ]
+profile_cols = ["Full_Name", "Login_ID", "Phone", "Password_Hash", "Photo_B64", "Updated_On"]
 
 def fetch_sheet_once(worksheet_name, columns):
     try:
@@ -254,11 +257,183 @@ def build_gst_summary_table_html(df_summary):
         '</div>'
     )
 
+def filter_df_by_business(df, selected_biz, kind="sales"):
+    """Filters Sales or Purchases DataFrame by selected business name."""
+    if df is None or df.empty or not selected_biz or selected_biz == "All Businesses":
+        return df.copy() if df is not None else pd.DataFrame()
+
+    biz_l = selected_biz.strip().lower()
+    if kind == "sales":
+        plat = df["Platform"].astype(str)
+        prod = df["Product_Name"].astype(str)
+        sku = df["SKU"].astype(str)
+        cn = df["Credit_Note_Ref"].astype(str) if "Credit_Note_Ref" in df.columns else pd.Series("", index=df.index)
+
+        has_explicit_biz = cn.str.contains("BIZ:", case=False, na=False)
+        explicit_match = cn.str.lower().str.contains(f"biz:{biz_l}", na=False, regex=False)
+
+        is_music_auto = (
+            ~has_explicit_biz
+            & (
+                plat.str.contains("PDL|Phonographic|GK Maina Music", case=False, na=False)
+                | sku.str.contains("997332", case=False, na=False)
+            )
+        )
+        is_ecom_auto = (
+            ~has_explicit_biz
+            & ~is_music_auto
+            & plat.str.contains("Meesho|Amazon|Flipkart|GK Collection", case=False, na=False)
+        )
+
+        if biz_l == "gk maina music":
+            return df[explicit_match | is_music_auto].copy()
+        elif biz_l == "gk collection":
+            return df[explicit_match | is_ecom_auto].copy()
+        else:
+            mask = (
+                explicit_match
+                | (
+                    ~has_explicit_biz
+                    & (
+                        plat.str.lower().str.contains(biz_l, na=False, regex=False)
+                        | prod.str.lower().str.contains(biz_l, na=False, regex=False)
+                    )
+                )
+            )
+            return df[mask].copy()
+    else:
+        cat = df["Category"].astype(str)
+        supp = df["Supplier_Name"].astype(str)
+        is_music_p = (
+            cat.str.contains("Rent|Music|Studio|PDL|GK Maina Music", case=False, na=False)
+            | supp.str.contains("GK Maina Music|Unregistered", case=False, na=False)
+        )
+        is_ecom_p = (
+            cat.str.contains("Jewellery|Packaging|Courier|Meesho|Amazon|Flipkart|GK Collection", case=False, na=False)
+            | supp.str.contains("Jewellery|Meesho|Amazon|Flipkart|GK Collection", case=False, na=False)
+        )
+        if biz_l == "gk maina music":
+            return df[is_music_p].copy()
+        elif biz_l == "gk collection":
+            return df[is_ecom_p & ~is_music_p].copy()
+        else:
+            mask = (
+                cat.str.lower().str.contains(biz_l, na=False, regex=False)
+                | supp.str.lower().str.contains(biz_l, na=False, regex=False)
+            )
+            return df[mask].copy()
+
+def hash_password(raw_pwd):
+    raw_s = str(raw_pwd or "").strip()
+    if not raw_s:
+        return ""
+    return hashlib.sha256(raw_s.encode("utf-8")).hexdigest()
+
+def verify_login_credentials(entered_id, entered_pwd, prof):
+    """Verifies Login_ID (case-insensitive) and Password against the Google Sheet Profile record."""
+    if not prof:
+        return False
+    saved_id = str(prof.get("login_id", "")).strip().lower()
+    saved_hash = str(prof.get("password_hash", "")).strip()
+    in_id = str(entered_id or "").strip().lower()
+    in_hash = hash_password(entered_pwd)
+    if not saved_id or not saved_hash or not in_id or not in_hash:
+        return False
+    return hmac.compare_digest(in_id, saved_id) and hmac.compare_digest(in_hash, saved_hash)
+
+def compress_photo_to_b64(raw_bytes):
+    """Compresses uploaded profile photo into a compact JPEG base64 string safe for Google Sheets."""
+    if not raw_bytes:
+        return ""
+    try:
+        from PIL import Image
+        img = Image.open(io.BytesIO(raw_bytes))
+        img = img.convert("RGB")
+        img.thumbnail((160, 160))
+        out = io.BytesIO()
+        img.save(out, format="JPEG", quality=80, optimize=True)
+        return base64.b64encode(out.getvalue()).decode()
+    except Exception:
+        return base64.b64encode(raw_bytes).decode()
+
+def photo_data_uri(photo_b64):
+    if not photo_b64:
+        return ""
+    mime = "image/jpeg" if str(photo_b64).startswith("/9j/") else "image/png"
+    return f"data:{mime};base64,{photo_b64}"
+
+def default_account_profile():
+    return {
+        "full_name": "Golap Gogoi",
+        "login_id": "gkmainamusic@gmail.com",
+        "phone": "7002174148",
+        "password_hash": "",
+        "photo_b64": "",
+        "updated_on": "",
+        "synced": False
+    }
+
+def fetch_profile_from_sheet():
+    """Reads Account Profile (Name, Login ID, Phone, Password Hash, Photo) from Google Sheets 'Profile' tab."""
+    prof = default_account_profile()
+    try:
+        df = conn.read(worksheet="Profile", ttl=0)
+        if df is None or df.empty:
+            return prof
+        df = df.dropna(how="all")
+        if df.empty:
+            return prof
+        row = df.iloc[-1]
+        def _clean(val, fallback=""):
+            s = str(val).strip()
+            return fallback if (not s or s.lower() in ("nan", "none")) else s
+
+        prof["full_name"] = _clean(row.get("Full_Name", ""), prof["full_name"])
+        prof["login_id"] = _clean(row.get("Login_ID", ""), prof["login_id"])
+        # Handle float-formatted phone numbers from Sheets (e.g. 7002174148.0)
+        raw_ph = _clean(row.get("Phone", ""), prof["phone"])
+        if raw_ph.endswith(".0") and raw_ph[:-2].isdigit():
+            raw_ph = raw_ph[:-2]
+        prof["phone"] = raw_ph
+        prof["password_hash"] = _clean(row.get("Password_Hash", ""), "")
+        prof["photo_b64"] = _clean(row.get("Photo_B64", ""), "")
+        prof["updated_on"] = _clean(row.get("Updated_On", ""), "")
+        prof["synced"] = True
+    except Exception:
+        pass
+    return prof
+
+def save_profile_to_sheet(prof):
+    """Saves Account Profile (Name, Login ID, Phone, SHA-256 Password Hash, Photo) to Google Sheets 'Profile' tab."""
+    try:
+        photo_str = str(prof.get("photo_b64", "") or "")
+        # Google Sheets single-cell character limit is 50,000
+        sheet_photo = photo_str if len(photo_str) <= 45000 else ""
+        updated_on = str(date.today())
+        out_df = pd.DataFrame([{
+            "Full_Name": str(prof.get("full_name", "")).strip(),
+            "Login_ID": str(prof.get("login_id", "")).strip(),
+            "Phone": str(prof.get("phone", "")).strip(),
+            "Password_Hash": str(prof.get("password_hash", "")).strip(),
+            "Photo_B64": sheet_photo,
+            "Updated_On": updated_on
+        }], columns=profile_cols)
+        conn.update(worksheet="Profile", data=out_df)
+        prof["updated_on"] = updated_on
+        prof["synced"] = True
+        st.session_state.account_profile = prof
+        if photo_str and not sheet_photo:
+            return True, "Profile (ID & Password) Google Sheet ('Profile' tab) mein save ho gaya! (Photo size bada hone ke kaaran sirf session mein rakha gaya hai.)"
+        return True, "Account Profile (ID, Password & Photo) Google Sheet ('Profile' tab) mein save ho gaya!"
+    except Exception as e:
+        return False, f"Google Sheet mein 'Profile' tab pehle banayein. ({e})"
+
 if "db_initialized" not in st.session_state:
     st.session_state.sales_df = fetch_sheet_once("Sales", sales_cols)
     st.session_state.purch_df = fetch_sheet_once("Purchases", purch_cols)
     st.session_state.cat_df = fetch_sheet_once("Catalog", cat_cols)
     st.session_state.gst_status_map = fetch_gst_status_map()
+    st.session_state.account_profile = fetch_profile_from_sheet()
     st.session_state.db_initialized = True
 
 if "gst_status_map" not in st.session_state:
@@ -270,6 +445,7 @@ def force_refresh_db():
     st.session_state.purch_df = fetch_sheet_once("Purchases", purch_cols)
     st.session_state.cat_df = fetch_sheet_once("Catalog", cat_cols)
     st.session_state.gst_status_map = fetch_gst_status_map()
+    st.session_state.account_profile = fetch_profile_from_sheet()
 
 sales_df = st.session_state.sales_df
 purch_df = st.session_state.purch_df
@@ -282,8 +458,37 @@ if "khata_mode" not in st.session_state:
     st.session_state.khata_mode = "Customers"
 if "show_welcome_banner" not in st.session_state:
     st.session_state.show_welcome_banner = True
-if "businesses_list" not in st.session_state:
-    st.session_state.businesses_list = ["GK Maina Music • Tinsukia", "GK Collection • Guwahati"]
+if "account_profile" not in st.session_state:
+    st.session_state.account_profile = fetch_profile_from_sheet()
+if "is_authenticated" not in st.session_state:
+    _init_pwd_hash = str(st.session_state.account_profile.get("password_hash", "")).strip()
+    st.session_state.is_authenticated = (not bool(_init_pwd_hash))
+if "businesses_profiles" not in st.session_state:
+    st.session_state.businesses_profiles = [
+        {
+            "Name": "GK Maina Music",
+            "Type": "Music Label / PDL Royalty",
+            "City": "Tinsukia & Guwahati",
+            "GSTIN": "18AQRPG5129K1ZD",
+            "Address": "127, Panitola FSD Supply, Jerai Chakali Bhoria, Panitola, Tinsukia, Assam - 786183",
+            "Branch_Address": "C/o Birendra Kumar Das, Udaynagar, Azara, Guwahati, Kamrup Metropolitan, Assam - 781017",
+            "Email": "gkmainamusic@gmail.com",
+            "Phone": "7002174148"
+        },
+        {
+            "Name": "GK Collection",
+            "Type": "E-Commerce (Meesho / Amazon / Flipkart)",
+            "City": "Guwahati",
+            "GSTIN": "18AQRPG5129K1ZD",
+            "Address": "C/o Birendra Kumar Das, Udaynagar, Azara, Guwahati, Kamrup Metropolitan, Assam - 781017",
+            "Branch_Address": "",
+            "Email": "gkmainamusic@gmail.com",
+            "Phone": "7002174148"
+        }
+    ]
+if "selected_dash_biz" not in st.session_state:
+    st.session_state.selected_dash_biz = "All Businesses"
+st.session_state.businesses_list = [f"{b['Name']} • {b['City']}" for b in st.session_state.businesses_profiles]
 if "biz_name" not in st.session_state:
     st.session_state.biz_name = "GK Maina Music"
 if "user_gstin" not in st.session_state:
@@ -1390,6 +1595,100 @@ def standardize_b2c_df(df, source_name, sign=1):
     return out[["Source", "POS", "GST_Rate", "Taxable_Value"]]
 
 # ==============================================================================
+# LOGIN LOCK SCREEN GATE (AUTO-ENABLED WHEN PASSWORD IS SAVED IN 'Profile' TAB)
+# ==============================================================================
+_active_prof = st.session_state.account_profile
+_lock_enabled = bool(str(_active_prof.get("password_hash", "")).strip())
+if not _lock_enabled:
+    st.session_state.is_authenticated = True
+
+if _lock_enabled and not st.session_state.get("is_authenticated", False):
+    st.markdown("""
+    <style>
+        section[data-testid="stSidebar"],
+        button[data-testid="stSidebarCollapsedControl"],
+        div[data-testid="collapsedControl"] {
+            display: none !important;
+        }
+        .stApp {
+            background: radial-gradient(circle at 15% 20%, #eef2ff 0%, #f4f6fa 48%, #ede9fe 100%) !important;
+        }
+        .block-container {
+            padding-top: 3.2rem !important;
+        }
+        .login-card-top {
+            background: linear-gradient(135deg, #4f46e5 0%, #7c3aed 100%);
+            border-radius: 18px 18px 0 0;
+            padding: 28px 24px 22px 24px;
+            text-align: center;
+            color: #ffffff;
+            box-shadow: 0 8px 24px rgba(79, 70, 229, 0.22);
+            margin-bottom: -16px;
+        }
+        div[data-testid="stForm"] {
+            background: #ffffff !important;
+            border: 1.5px solid #c7d2fe !important;
+            border-top: none !important;
+            border-radius: 0 0 18px 18px !important;
+            padding: 24px 26px 22px 26px !important;
+            box-shadow: 0 12px 32px rgba(15, 23, 42, 0.08) !important;
+        }
+    </style>
+    """, unsafe_allow_html=True)
+
+    _, login_col, _ = st.columns([3.0, 4.0, 3.0])
+    with login_col:
+        _lp_photo = _active_prof.get("photo_b64", "")
+        _lp_name = html.escape(str(_active_prof.get("full_name", "") or "User"))
+        _lp_avatar = (
+            f'<img src="{photo_data_uri(_lp_photo)}" style="width:78px; height:78px; border-radius:50%; object-fit:cover; border:3px solid rgba(255,255,255,0.85); box-shadow:0 4px 14px rgba(0,0,0,0.2); margin-bottom:10px;" />'
+            if _lp_photo
+            else '<div style="width:74px; height:74px; border-radius:50%; background:rgba(255,255,255,0.2); border:2px solid rgba(255,255,255,0.45); display:inline-flex; align-items:center; justify-content:center; font-size:32px; margin-bottom:10px;">🔐</div>'
+        )
+        _login_hdr_html = (
+            '<div class="login-card-top">'
+            '<div style="font-size:11px; font-weight:800; letter-spacing:2px; opacity:0.85; margin-bottom:10px;">BILLORA BUSINESS SUITE</div>'
+            f'{_lp_avatar}'
+            f'<div style="font-size:21px; font-weight:800; margin-top:2px;">Welcome back, {_lp_name}</div>'
+            '<div style="font-size:12.5px; opacity:0.9; margin-top:4px;">Sign in with your Login ID &amp; Password to unlock dashboard</div>'
+            '</div>'
+        )
+        st.markdown(_login_hdr_html, unsafe_allow_html=True)
+
+        with st.form("billora_login_form", clear_on_submit=False):
+            in_login_id = st.text_input("Login ID / Email *", placeholder="Enter your Login ID")
+            in_login_pwd = st.text_input("Password / PIN *", type="password", placeholder="Enter your Password")
+            submit_login = st.form_submit_button("🔓 Unlock & Login", type="primary", use_container_width=True)
+
+        if submit_login:
+            if not in_login_id.strip() or not in_login_pwd.strip():
+                st.warning("Please enter both Login ID and Password.")
+            elif verify_login_credentials(in_login_id, in_login_pwd, _active_prof):
+                st.session_state.is_authenticated = True
+                st.rerun()
+            else:
+                st.error("❌ Galat Login ID ya Password! Dobara check karein.")
+
+        st.markdown('<div style="height:8px;"></div>', unsafe_allow_html=True)
+        lc1, lc2 = st.columns([5.8, 4.2])
+        with lc1:
+            with st.expander("❓ Password bhool gaye?"):
+                st.caption(
+                    "1. Apni Google Sheet (`GK_Collection_DB`) mein **Profile** tab kholein.\n\n"
+                    "2. **`Password_Hash`** cell ko delete (blank) kar dein.\n\n"
+                    "3. Right side wale **🔄 Refresh Sheet** button par click karein — app unlock ho jayega aur aap naya password set kar sakte hain."
+                )
+        with lc2:
+            if st.button("🔄 Refresh Sheet", key="login_refresh_prof", use_container_width=True):
+                st.cache_data.clear()
+                st.session_state.account_profile = fetch_profile_from_sheet()
+                if not str(st.session_state.account_profile.get("password_hash", "")).strip():
+                    st.session_state.is_authenticated = True
+                st.rerun()
+
+    st.stop()
+
+# ==============================================================================
 # LEFT SIDEBAR NAVIGATION
 # ==============================================================================
 def nav_btn(label, target_page):
@@ -1444,7 +1743,14 @@ with st.sidebar:
 
     st.markdown("<div style='height: 18px;'></div>", unsafe_allow_html=True)
     st.divider()
+    nav_btn("👤  Account Profile", "Account Profile")
+    nav_btn("🏢  My Businesses", "My Businesses")
     nav_btn("⚙️  Settings", "Settings")
+    if _lock_enabled:
+        st.markdown("<div style='height: 6px;'></div>", unsafe_allow_html=True)
+        if st.button("🔒  Lock / Logout", key="nav_lock_logout", use_container_width=True):
+            st.session_state.is_authenticated = False
+            st.rerun()
 
 # ==============================================================================
 # TOP BAR WITH "+ New v" DROPDOWN
@@ -1480,19 +1786,27 @@ with top_c1:
             st.rerun()
 
 with top_c3:
-    st.markdown(f"""
-    <div style="display:flex; justify-content:flex-end; align-items:center; gap:14px;">
-        <span style="font-size:17px; color:#64748b;">🔔</span>
-        <div class="biz-selector">
-            <span class="biz-icon">🏢</span>
-            <div>
-                <div style="font-size:8.5px; color:#64748b; font-weight:700; text-transform:uppercase;">BUSINESS</div>
-                <div style="font-size:12.5px; color:#0f172a; font-weight:700;">{st.session_state.biz_name} ⌄</div>
-            </div>
-        </div>
-        <span style="font-size:20px;">👤</span>
-    </div>
-    """, unsafe_allow_html=True)
+    active_biz_badge = st.session_state.selected_dash_biz if st.session_state.selected_dash_biz != "All Businesses" else st.session_state.biz_name
+    prof_photo_b64 = st.session_state.account_profile.get("photo_b64", "")
+    avatar_html = (
+        f'<img src="{photo_data_uri(prof_photo_b64)}" style="width:34px; height:34px; border-radius:50%; object-fit:cover; border:2px solid #4f46e5;" />'
+        if prof_photo_b64
+        else '<span style="font-size:20px;">👤</span>'
+    )
+    top_right_html = (
+        '<div style="display:flex; justify-content:flex-end; align-items:center; gap:14px;">'
+        '<span style="font-size:17px; color:#64748b;">🔔</span>'
+        '<div class="biz-selector">'
+        '<span class="biz-icon">🏢</span>'
+        '<div>'
+        '<div style="font-size:8.5px; color:#64748b; font-weight:700; text-transform:uppercase;">ACTIVE BUSINESS</div>'
+        f'<div style="font-size:12.5px; color:#0f172a; font-weight:700;">{html.escape(str(active_biz_badge))} ⌄</div>'
+        '</div>'
+        '</div>'
+        f'{avatar_html}'
+        '</div>'
+    )
+    st.markdown(top_right_html, unsafe_allow_html=True)
 
 st.markdown("<hr style='margin: 10px 0 18px 0; border-color: #e2e8f0;'>", unsafe_allow_html=True)
 
@@ -1824,24 +2138,52 @@ elif current_page == "PDL Tax Invoice":
 # ==============================================================================
 elif current_page == "Dashboard":
     if st.session_state.show_welcome_banner:
-        st.markdown("""
-        <div class="welcome-banner">
-            <div style="display:flex; justify-content:space-between; align-items:center;">
-                <div>
-                    <div style="font-size:18px; font-weight:800;">Welcome to Billoora!</div>
-                    <div style="font-size:12.5px; opacity:0.9; margin-top:2px;">Complete these steps to get your business up and running</div>
-                </div>
-                <div style="font-size:13px; font-weight:800;">40%</div>
-            </div>
-            <div style="width:100%; background:rgba(255,255,255,0.25); height:7px; border-radius:8px; margin:12px 0 16px 0; overflow:hidden;">
-                <div style="width:40%; background:#ffffff; height:100%; border-radius:8px;"></div>
-            </div>
-            <div style="display:grid; grid-template-columns: 1fr 1fr; gap:12px;">
-                <div class="welcome-step"><span>✔ Create your account</span><span style="opacity:0.85;">Done</span></div>
-                <div class="welcome-step"><span>✔ Add your business</span><span style="opacity:0.85;">Done</span></div>
-            </div>
-        </div>
-        """, unsafe_allow_html=True)
+        prof = st.session_state.account_profile
+        account_done = bool(str(prof.get("full_name", "")).strip() and str(prof.get("login_id", "")).strip())
+        biz_count = len(st.session_state.businesses_profiles)
+        biz_done = biz_count > 0
+        setup_pct = (50 if account_done else 0) + (50 if biz_done else 0)
+        bar_color = "#34d399" if setup_pct == 100 else "#ffffff"
+        sub_txt = (
+            "All setup steps completed — your account & businesses are 100% ready!"
+            if setup_pct == 100
+            else "Complete both steps below (Account Profile + Business) to reach 100%"
+        )
+        acc_status_txt = "Done" if account_done else "Pending"
+        biz_status_txt = f"Done ({biz_count})" if biz_done else "Pending"
+
+        welcome_html = (
+            '<div class="welcome-banner">'
+            '<div style="display:flex; justify-content:space-between; align-items:center;">'
+            '<div>'
+            '<div style="font-size:18px; font-weight:800;">Welcome to Billoora!</div>'
+            f'<div style="font-size:12.5px; opacity:0.92; margin-top:2px;">{sub_txt}</div>'
+            '</div>'
+            f'<div style="font-size:14px; font-weight:800; background:rgba(255,255,255,0.2); padding:4px 12px; border-radius:999px;">{setup_pct}%</div>'
+            '</div>'
+            '<div style="width:100%; background:rgba(255,255,255,0.25); height:8px; border-radius:8px; margin:12px 0 14px 0; overflow:hidden;">'
+            f'<div style="width:{setup_pct}%; background:{bar_color}; height:100%; border-radius:8px; transition:width 0.3s ease;"></div>'
+            '</div>'
+            '<div style="display:grid; grid-template-columns: 1fr 1fr; gap:12px;">'
+            f'<div class="welcome-step"><span>{"✔" if account_done else "○"} Create your account (Profile, Photo, ID &amp; Password)</span><span style="opacity:0.95;">{acc_status_txt}</span></div>'
+            f'<div class="welcome-step"><span>{"✔" if biz_done else "○"} Add your business ({biz_count} active)</span><span style="opacity:0.95;">{biz_status_txt}</span></div>'
+            '</div>'
+            '</div>'
+        )
+        st.markdown(welcome_html, unsafe_allow_html=True)
+
+        # Interactive step buttons for Account Profile + Business Manager + Quick Actions
+        st_b1, st_b2 = st.columns(2)
+        with st_b1:
+            acc_btn_lbl = "👤 Create / Edit Your Account (Photo, ID & Password) — ✔ Done" if account_done else "👤 Setup Your Account (Photo, ID & Password)"
+            if st.button(acc_btn_lbl, key="wb_acc_btn", use_container_width=True):
+                st.session_state.page = "Account Profile"
+                st.rerun()
+        with st_b2:
+            biz_btn_lbl = f"🏢 Add / Manage Your Business ({biz_count} Added) — ✔ Done" if biz_done else "🏢 Add Your First Business"
+            if st.button(biz_btn_lbl, key="wb_biz_btn", use_container_width=True):
+                st.session_state.page = "My Businesses"
+                st.rerun()
 
         wb1, wb2, wb3, wb4 = st.columns([3, 3, 3, 1])
         with wb1:
@@ -1860,22 +2202,47 @@ elif current_page == "Dashboard":
             if st.button("✖ Hide", use_container_width=True):
                 st.session_state.show_welcome_banner = False
                 st.rerun()
+    else:
+        _, show_b_col = st.columns([8.5, 1.5])
+        with show_b_col:
+            if st.button("✨ Show Setup", use_container_width=True, key="show_wb_btn"):
+                st.session_state.show_welcome_banner = True
+                st.rerun()
 
-    fh1, fh2 = st.columns([5, 5])
+    biz_filter_options = ["All Businesses"] + [b["Name"] for b in st.session_state.businesses_profiles]
+    if st.session_state.selected_dash_biz not in biz_filter_options:
+        st.session_state.selected_dash_biz = "All Businesses"
+
+    fh1, fh2 = st.columns([4.8, 5.2])
     with fh1:
         st.markdown("### Financial overview")
-        st.caption("What is my current financial status, GST liability, and PDL payout breakdown?")
+        st.caption(f"Showing: **{st.session_state.selected_dash_biz}** • Real-time GST liability & payout breakdown")
     with fh2:
-        fc1, fc2, fc3, fc4 = st.columns([3, 2.5, 2.5, 2])
-        fc1.selectbox("Biz", [st.session_state.biz_name, "GK Collection"], label_visibility="collapsed")
-        fc2.button("🏢 My Businesses", use_container_width=True)
+        fc1, fc2, fc3, fc4 = st.columns([3.1, 2.5, 2.4, 2.0])
+        chosen_biz = fc1.selectbox(
+            "Biz",
+            biz_filter_options,
+            index=biz_filter_options.index(st.session_state.selected_dash_biz),
+            label_visibility="collapsed",
+            key="dash_biz_filter_sel"
+        )
+        if chosen_biz != st.session_state.selected_dash_biz:
+            st.session_state.selected_dash_biz = chosen_biz
+            st.rerun()
+        if fc2.button("🏢 My Businesses", use_container_width=True, key="dash_my_biz_btn"):
+            st.session_state.page = "My Businesses"
+            st.rerun()
         dash_period = fc3.selectbox("Period", ["All Time", "This Month", "Last Month"], index=0, label_visibility="collapsed")
         if fc4.button("🔄 Refresh", use_container_width=True):
             force_refresh_db()
             st.rerun()
 
-    # Filter sales by selected period
-    filtered_sales = sales_df.copy()
+    # Filter sales & purchases by selected Business first
+    biz_sales_df = filter_df_by_business(sales_df, st.session_state.selected_dash_biz, kind="sales")
+    biz_purch_df = filter_df_by_business(purch_df, st.session_state.selected_dash_biz, kind="purchases")
+
+    # Then filter by selected period for top cards & cashflow
+    filtered_sales = biz_sales_df.copy()
     if not filtered_sales.empty and dash_period != "All Time":
         dt_s = pd.to_datetime(filtered_sales["Date"], errors="coerce")
         today_dt = date.today()
@@ -1886,9 +2253,9 @@ elif current_page == "Dashboard":
             prev_month = (pd.Timestamp(today_dt) - pd.DateOffset(months=1)).strftime("%Y-%m")
             filtered_sales = filtered_sales[dt_s.dt.strftime("%Y-%m") == prev_month]
 
-    # Accurate GST + TDS + Net Bank Calculations
+    # Accurate GST + TDS + Net Bank Calculations (filtered by selected business)
     monthly_gst_df = build_monthly_gst_summary(filtered_sales)
-    full_monthly_gst_df = build_monthly_gst_summary(sales_df)
+    full_monthly_gst_df = build_monthly_gst_summary(biz_sales_df)
 
     total_invoiced = float(monthly_gst_df["Total_Invoice_Value"].sum()) if not monthly_gst_df.empty else 0.0
     total_taxable = float(monthly_gst_df["Taxable_Value"].sum()) if not monthly_gst_df.empty else 0.0
@@ -1896,7 +2263,7 @@ elif current_page == "Dashboard":
     total_tds_deducted = float(monthly_gst_df["TDS_Deducted_PDL"].sum()) if not monthly_gst_df.empty else 0.0
     gst_pending_pdl = float(monthly_gst_df["GST_Pending_PDL"].sum()) if not monthly_gst_df.empty else 0.0
     net_bank_received = float(monthly_gst_df["Net_Bank_Received"].sum()) if not monthly_gst_df.empty else 0.0
-    total_expenses = pd.to_numeric(purch_df["Total_Bill_Amount"], errors="coerce").sum() if not purch_df.empty else 0.0
+    total_expenses = pd.to_numeric(biz_purch_df["Total_Bill_Amount"], errors="coerce").sum() if not biz_purch_df.empty else 0.0
     closing_bal = net_bank_received - total_expenses
 
     m1, m2, m3, m4, m5 = st.columns(5)
@@ -2027,7 +2394,7 @@ elif current_page == "Dashboard":
                     st.session_state.gst_flash_msg = ("warning", msg)
                 st.rerun()
     else:
-        st.info("No invoices recorded yet. Create a PDL Tax Invoice or Standard Invoice to see your Monthly GST Summary here.")
+        st.info(f"No invoices recorded yet for **{st.session_state.selected_dash_biz}**. Create an invoice or switch the business dropdown to **All Businesses**.")
 
     st.markdown("<br>", unsafe_allow_html=True)
 
@@ -2077,7 +2444,7 @@ elif current_page == "Dashboard":
                 </div>
                 <div style="border:1px solid #e2e8f0; border-radius:10px; padding:12px;">
                     <div style="font-size:11px; color:#64748b;">Top clients</div>
-                    <div style="font-size:12px; color:#334155; font-weight:600; margin-top:10px;">{"PDL (Mumbai)" if not filtered_sales.empty else "No clients yet"}</div>
+                    <div style="font-size:12px; color:#334155; font-weight:600; margin-top:10px;">{", ".join(filtered_sales["Platform"].dropna().astype(str).unique()[:2]) if not filtered_sales.empty else "No clients yet"}</div>
                 </div>
             </div>
             <div style="border-top:1px solid #f1f5f9; padding-top:12px; display:flex; justify-content:space-between; font-size:12px;">
@@ -2128,10 +2495,21 @@ elif current_page in ["Create Invoice", "Upload Invoice"]:
                 selected_billed_by = b_by1.selectbox("Select Business", st.session_state.businesses_list, label_visibility="collapsed")
                 with b_by2:
                     with st.popover("➕ ADD NEW", use_container_width=True):
-                        new_b_name = st.text_input("New Business Name", "GK Collection • Guwahati")
+                        new_b_name = st.text_input("New Business Name", "LumiAssam")
+                        new_b_city = st.text_input("City", "Guwahati")
                         if st.button("Save Business"):
-                            st.session_state.businesses_list.append(new_b_name)
-                            st.rerun()
+                            if new_b_name.strip():
+                                st.session_state.businesses_profiles.append({
+                                    "Name": new_b_name.strip(),
+                                    "Type": "General / E-Commerce",
+                                    "City": new_b_city.strip() or "Assam",
+                                    "GSTIN": st.session_state.user_gstin,
+                                    "Address": st.session_state.additional_biz_address,
+                                    "Branch_Address": "",
+                                    "Email": st.session_state.biz_email,
+                                    "Phone": st.session_state.biz_phone
+                                })
+                                st.rerun()
                 st.markdown('</div>', unsafe_allow_html=True)
 
             with bt_col:
@@ -2273,7 +2651,7 @@ elif current_page in ["Create Invoice", "Upload Invoice"]:
                         "SGST": sgst_v,
                         "IGST": igst_v,
                         "Total": round(final_grand_total, 2),
-                        "Credit_Note_Ref": ""
+                        "Credit_Note_Ref": f"BIZ:{selected_billed_by.split('•')[0].strip()}"
                     }])
                     updated_s = pd.concat([sales_df, new_sale_row], ignore_index=True)
                     conn.update(worksheet="Sales", data=updated_s)
@@ -3064,6 +3442,7 @@ elif current_page == "Connections":
     st.markdown('<div class="b-section-box">', unsafe_allow_html=True)
     st.checkbox("✅ Google Sheets Live Database (`GK_Collection_DB`)", value=True)
     st.checkbox("✅ Auto Monthly GST Summary Tab (`Monthly_GST_Summary`)", value=True)
+    st.checkbox("✅ Account Profile Sync Tab (`Profile`)", value=True)
     st.checkbox("✅ PDL Royalty GST Tax Invoice Generator (18% IGST)", value=True)
     st.checkbox("✅ Monthly Rent Self-Invoice Generator (18% RCM)", value=True)
     st.checkbox("✅ Meesho Supplier B2C Excel/CSV Parser", value=True)
@@ -3088,6 +3467,266 @@ elif current_page in ["Sales Reports", "Tax Reports", "Billing", "Revenue - Sour
     st.dataframe(build_monthly_gst_summary(sales_df), use_container_width=True, hide_index=True)
     st.write("**Channel-Wise Revenue & Tax Breakdown**")
     st.dataframe(sales_df, use_container_width=True)
+
+elif current_page == "Account Profile":
+    ap_h1, ap_h2 = st.columns([8, 2])
+    with ap_h1:
+        st.markdown("## 👤 Account Profile & Login Details")
+        st.caption("Apna profile photo, naam, login ID aur password yahan set / update karein — sab kuch Google Sheet ('Profile' tab) mein save hoga.")
+    with ap_h2:
+        if st.button("← Back to Dashboard", use_container_width=True, key="ap_back_dash"):
+            st.session_state.page = "Dashboard"
+            st.rerun()
+
+    prof_flash = st.session_state.pop("profile_flash_msg", None)
+    if prof_flash:
+        if prof_flash[0] == "success":
+            st.success(f"✅ {prof_flash[1]}")
+        elif prof_flash[0] == "warning":
+            st.warning(f"⚠️ {prof_flash[1]}")
+        else:
+            st.error(prof_flash[1])
+
+    prof = st.session_state.account_profile
+    acc_complete = bool(str(prof.get("full_name", "")).strip() and str(prof.get("login_id", "")).strip())
+    has_pwd = bool(str(prof.get("password_hash", "")).strip())
+    pwd_badge = "🔒 Login Lock: ACTIVE" if has_pwd else "🔓 Login Lock: OFF (Set password below)"
+    sync_badge_cls = "gst-badge-filed" if prof.get("synced") else "gst-badge-pending"
+    sync_badge_txt = f"☁️ Synced ({prof.get('updated_on') or 'Sheet'})" if prof.get("synced") else "● Not Synced to Sheet"
+    photo_preview_html = (
+        f'<img src="{photo_data_uri(prof["photo_b64"])}" style="width:74px; height:74px; border-radius:50%; object-fit:cover; border:3px solid #4f46e5;" />'
+        if prof.get("photo_b64")
+        else '<div style="width:74px; height:74px; border-radius:50%; background:linear-gradient(135deg,#4f46e5,#7c3aed); color:#fff; display:flex; align-items:center; justify-content:center; font-size:30px; font-weight:800;">👤</div>'
+    )
+    prof_card_html = (
+        '<div class="b-section-box" style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:16px; border:1.5px solid #c7d2fe;">'
+        '<div style="display:flex; align-items:center; gap:16px;">'
+        f'{photo_preview_html}'
+        '<div>'
+        f'<div style="font-size:20px; font-weight:800; color:#0f172a;">{html.escape(str(prof.get("full_name", "") or "Your Name"))}</div>'
+        f'<div style="font-size:13px; color:#475569; margin-top:2px;"><b>Login ID:</b> {html.escape(str(prof.get("login_id", "") or "Not set"))} &nbsp;|&nbsp; <b>Mob:</b> {html.escape(str(prof.get("phone", "") or "—"))}</div>'
+        '</div>'
+        '</div>'
+        '<div style="display:flex; gap:8px; flex-wrap:wrap;">'
+        f'<span class="gst-badge-filed">{"✓ Account Active" if acc_complete else "○ Incomplete"}</span>'
+        f'<span class="gst-hdr-badge">{pwd_badge}</span>'
+        f'<span class="{sync_badge_cls}">{sync_badge_txt}</span>'
+        '</div>'
+        '</div>'
+    )
+    st.markdown(prof_card_html, unsafe_allow_html=True)
+
+    ap_c1, ap_c2 = st.columns([4, 6])
+    with ap_c1:
+        st.markdown('<div class="b-section-box">', unsafe_allow_html=True)
+        st.markdown("#### 🖼️ Profile Photo")
+        up_photo = st.file_uploader("Upload Profile Photo (PNG / JPG)", type=["png", "jpg", "jpeg"], key="acc_photo_up")
+        if up_photo is not None:
+            photo_sig = f"{up_photo.name}_{up_photo.size}"
+            if st.session_state.get("_last_acc_photo_sig") != photo_sig:
+                st.session_state._last_acc_photo_sig = photo_sig
+                st.session_state.account_profile["photo_b64"] = compress_photo_to_b64(up_photo.getvalue())
+                ok_p, msg_p = save_profile_to_sheet(st.session_state.account_profile)
+                st.session_state.profile_flash_msg = ("success" if ok_p else "warning", msg_p)
+                st.rerun()
+        if prof.get("photo_b64"):
+            if st.button("🗑️ Remove Photo", use_container_width=True, key="rm_acc_photo"):
+                st.session_state.account_profile["photo_b64"] = ""
+                st.session_state._last_acc_photo_sig = None
+                ok_p, msg_p = save_profile_to_sheet(st.session_state.account_profile)
+                st.session_state.profile_flash_msg = ("success" if ok_p else "warning", "Profile photo removed & Google Sheet updated." if ok_p else msg_p)
+                st.rerun()
+        st.markdown('</div>', unsafe_allow_html=True)
+
+    with ap_c2:
+        st.markdown('<div class="b-section-box">', unsafe_allow_html=True)
+        st.markdown("#### 🔐 Account Details (ID & Password → Google Sheet)")
+        pwd_placeholder = "Leave blank to keep saved password" if has_pwd else "Enter new password / PIN"
+        with st.form("account_profile_form"):
+            f_name = st.text_input("Full Name *", value=prof.get("full_name", ""))
+            f_login = st.text_input("Login ID / Email *", value=prof.get("login_id", ""))
+            f_phone = st.text_input("Mobile Number", value=prof.get("phone", ""))
+            p1, p2 = st.columns(2)
+            f_pwd = p1.text_input("New Password / PIN", value="", type="password", placeholder=pwd_placeholder)
+            f_pwd2 = p2.text_input("Confirm Password / PIN", value="", type="password", placeholder=pwd_placeholder)
+            if st.form_submit_button("💾 Save Profile (ID & Password) to Google Sheets", type="primary", use_container_width=True):
+                if not f_name.strip() or not f_login.strip():
+                    st.warning("Full Name aur Login ID zaroori hai.")
+                elif f_pwd != f_pwd2:
+                    st.error("Password aur Confirm Password match nahi kar rahe.")
+                else:
+                    updated_prof = dict(st.session_state.account_profile)
+                    updated_prof["full_name"] = f_name.strip()
+                    updated_prof["login_id"] = f_login.strip()
+                    updated_prof["phone"] = f_phone.strip()
+                    if f_pwd.strip():
+                        updated_prof["password_hash"] = hash_password(f_pwd)
+                    st.session_state.account_profile = updated_prof
+                    st.session_state.is_authenticated = True
+                    ok_s, msg_s = save_profile_to_sheet(updated_prof)
+                    st.session_state.profile_flash_msg = ("success" if ok_s else "warning", msg_s)
+                    st.rerun()
+        st.caption("🔒 Security: Aapka password SHA-256 encrypted hash (`Password_Hash`) ke roop mein Google Sheet (`Profile` tab) mein safe store hota hai. Password save hote hi app khulne par Login Lock Screen apne-aap active ho jati hai.")
+        if has_pwd:
+            if st.button("🔒 Lock App Now (Test Login Screen)", use_container_width=True, key="ap_test_lock_btn"):
+                st.session_state.is_authenticated = False
+                st.rerun()
+        st.markdown('</div>', unsafe_allow_html=True)
+
+elif current_page == "My Businesses":
+    mb_h1, mb_h2 = st.columns([8, 2])
+    with mb_h1:
+        st.markdown("## 🏢 My Businesses & Branches Manager")
+        st.caption("Apne sabhi businesses (GK Maina Music, GK Collection, ya naya business) yahan add, edit aur manage karein.")
+    with mb_h2:
+        if st.button("← Back to Dashboard", use_container_width=True, key="mb_back_dash"):
+            st.session_state.page = "Dashboard"
+            st.rerun()
+
+    biz_list = st.session_state.businesses_profiles
+    if biz_list:
+        cols_per_row = 2
+        for i in range(0, len(biz_list), cols_per_row):
+            row_cols = st.columns(cols_per_row)
+            for j, col in enumerate(row_cols):
+                idx = i + j
+                if idx >= len(biz_list):
+                    break
+                b = biz_list[idx]
+                is_default_biz = (b["Name"] == st.session_state.biz_name)
+                b_sales = filter_df_by_business(sales_df, b["Name"], kind="sales")
+                b_inv_cnt = len(b_sales)
+                b_rev = float(pd.to_numeric(b_sales["Total"], errors="coerce").sum()) if not b_sales.empty else 0.0
+                def_badge = '<span class="gst-badge-filed">⭐ Default Business</span>' if is_default_biz else '<span class="gst-hdr-badge">Active</span>'
+                with col:
+                    card_html = (
+                        '<div class="b-section-box" style="border:1.5px solid #c7d2fe; margin-bottom:10px;">'
+                        '<div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">'
+                        f'<div style="font-size:17px; font-weight:800; color:#1e1b4b;">🏢 {html.escape(b["Name"])}</div>'
+                        f'{def_badge}'
+                        '</div>'
+                        f'<div style="font-size:12px; font-weight:700; color:#4f46e5; margin:4px 0 8px 0;">{html.escape(b.get("Type", ""))} • {html.escape(b.get("City", ""))}</div>'
+                        f'<div style="font-size:12px; color:#475569; line-height:1.6;">'
+                        f'<b>GSTIN:</b> {html.escape(b.get("GSTIN", "—"))}<br>'
+                        f'<b>Address:</b> {html.escape(b.get("Address", "—"))}<br>'
+                        f'<b>Contact:</b> {html.escape(b.get("Email", "—"))} | {html.escape(b.get("Phone", "—"))}'
+                        '</div>'
+                        '<div style="margin-top:10px; padding-top:10px; border-top:1px solid #f1f5f9; display:flex; justify-content:space-between; font-size:12.5px; font-weight:800;">'
+                        f'<span style="color:#312e81;">Invoices: {b_inv_cnt}</span>'
+                        f'<span style="color:#047857;">Total Invoiced: ₹{b_rev:,.2f}</span>'
+                        '</div>'
+                        '</div>'
+                    )
+                    st.markdown(card_html, unsafe_allow_html=True)
+                    ba1, ba2, ba3 = st.columns([4, 4, 2])
+                    with ba1:
+                        if st.button("📊 Open Dashboard", key=f"mb_open_{idx}", use_container_width=True):
+                            st.session_state.selected_dash_biz = b["Name"]
+                            st.session_state.page = "Dashboard"
+                            st.rerun()
+                    with ba2:
+                        if st.button("⭐ Set Default", key=f"mb_def_{idx}", use_container_width=True, disabled=is_default_biz):
+                            st.session_state.biz_name = b["Name"]
+                            st.session_state.user_gstin = b.get("GSTIN", st.session_state.user_gstin)
+                            st.session_state.biz_address = b.get("Address", st.session_state.biz_address)
+                            if b.get("Branch_Address"):
+                                st.session_state.additional_biz_address = b["Branch_Address"]
+                            st.session_state.biz_email = b.get("Email", st.session_state.biz_email)
+                            st.session_state.biz_phone = b.get("Phone", st.session_state.biz_phone)
+                            st.success(f"✅ {b['Name']} default business set ho gaya!")
+                            st.rerun()
+                    with ba3:
+                        if len(biz_list) > 1:
+                            if st.button("🗑️", key=f"mb_del_{idx}", use_container_width=True, help="Remove business"):
+                                removed_name = b["Name"]
+                                st.session_state.businesses_profiles.pop(idx)
+                                if st.session_state.selected_dash_biz == removed_name:
+                                    st.session_state.selected_dash_biz = "All Businesses"
+                                if st.session_state.biz_name == removed_name and st.session_state.businesses_profiles:
+                                    st.session_state.biz_name = st.session_state.businesses_profiles[0]["Name"]
+                                st.rerun()
+
+    st.markdown("<br>", unsafe_allow_html=True)
+    mb_tab1, mb_tab2 = st.tabs(["➕ Add New Business", "✏️ Edit Existing Business"])
+    with mb_tab1:
+        st.markdown('<div class="b-section-box">', unsafe_allow_html=True)
+        with st.form("add_new_business_form"):
+            nb1, nb2, nb3 = st.columns(3)
+            nb_name = nb1.text_input("Business Name *", placeholder="e.g. LumiAssam / GK Studio")
+            nb_type = nb2.selectbox("Business Type", [
+                "Music Label / PDL Royalty",
+                "E-Commerce (Meesho / Amazon / Flipkart)",
+                "Manufacturing / Branded Products",
+                "Retail / Wholesale Shop",
+                "Services / Agency"
+            ])
+            nb_city = nb3.text_input("City / Branch *", value="Guwahati")
+            nb4, nb5, nb6 = st.columns(3)
+            nb_gstin = nb4.text_input("GSTIN", value=st.session_state.user_gstin)
+            nb_email = nb5.text_input("Business Email", value=st.session_state.biz_email)
+            nb_phone = nb6.text_input("Mobile Number", value=st.session_state.biz_phone)
+            nb_addr = st.text_input("Business Address *", value=st.session_state.additional_biz_address)
+
+            if st.form_submit_button("✅ Add Business", type="primary"):
+                if not nb_name.strip():
+                    st.warning("Please enter Business Name.")
+                elif any(x["Name"].lower() == nb_name.strip().lower() for x in st.session_state.businesses_profiles):
+                    st.warning("Yeh business naam pehle se exist karta hai.")
+                else:
+                    st.session_state.businesses_profiles.append({
+                        "Name": nb_name.strip(),
+                        "Type": nb_type,
+                        "City": nb_city.strip() or "Assam",
+                        "GSTIN": nb_gstin.strip(),
+                        "Address": nb_addr.strip(),
+                        "Branch_Address": "",
+                        "Email": nb_email.strip(),
+                        "Phone": nb_phone.strip()
+                    })
+                    st.success(f"✅ '{nb_name.strip()}' add ho gaya! Ab yeh Dashboard dropdown mein bhi dikhega.")
+                    st.rerun()
+        st.markdown('</div>', unsafe_allow_html=True)
+
+    with mb_tab2:
+        if biz_list:
+            edit_names = [b["Name"] for b in biz_list]
+            sel_edit_name = st.selectbox("Select Business to Edit", edit_names, key="mb_edit_sel")
+            e_idx = edit_names.index(sel_edit_name)
+            eb = biz_list[e_idx]
+            st.markdown('<div class="b-section-box">', unsafe_allow_html=True)
+            with st.form("edit_business_form"):
+                ec1, ec2, ec3 = st.columns(3)
+                e_name = ec1.text_input("Business Name *", value=eb["Name"])
+                e_type = ec2.text_input("Business Type", value=eb.get("Type", ""))
+                e_city = ec3.text_input("City / Branch", value=eb.get("City", ""))
+                ec4, ec5, ec6 = st.columns(3)
+                e_gstin = ec4.text_input("GSTIN", value=eb.get("GSTIN", ""))
+                e_email = ec5.text_input("Email", value=eb.get("Email", ""))
+                e_phone = ec6.text_input("Phone", value=eb.get("Phone", ""))
+                e_addr = st.text_input("Principal Address", value=eb.get("Address", ""))
+                e_branch = st.text_input("Additional Branch Address (Optional)", value=eb.get("Branch_Address", ""))
+                if st.form_submit_button("💾 Save Business Changes", type="primary"):
+                    st.session_state.businesses_profiles[e_idx] = {
+                        "Name": e_name.strip() or eb["Name"],
+                        "Type": e_type.strip(),
+                        "City": e_city.strip(),
+                        "GSTIN": e_gstin.strip(),
+                        "Address": e_addr.strip(),
+                        "Branch_Address": e_branch.strip(),
+                        "Email": e_email.strip(),
+                        "Phone": e_phone.strip()
+                    }
+                    if eb["Name"] == st.session_state.biz_name:
+                        st.session_state.biz_name = e_name.strip() or eb["Name"]
+                        st.session_state.user_gstin = e_gstin.strip()
+                        st.session_state.biz_address = e_addr.strip()
+                        if e_branch.strip():
+                            st.session_state.additional_biz_address = e_branch.strip()
+                        st.session_state.biz_email = e_email.strip()
+                        st.session_state.biz_phone = e_phone.strip()
+                    st.success("✅ Business details updated!")
+                    st.rerun()
+            st.markdown('</div>', unsafe_allow_html=True)
 
 elif current_page == "Settings":
     st.markdown("## ⚙️ Business & GST Settings")
