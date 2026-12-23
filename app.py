@@ -48,7 +48,36 @@ def fetch_sheet_once(worksheet_name, columns):
     except Exception:
         return pd.DataFrame(columns=columns)
 
-def build_monthly_gst_summary(df_sales):
+def fetch_gst_status_map():
+    """Reads saved Filing_Status per month from the 'Monthly_GST_Summary' Google Sheet tab."""
+    status_map = {}
+    try:
+        existing = conn.read(worksheet="Monthly_GST_Summary", ttl=0)
+        if existing is None or existing.empty or "Filing_Status" not in existing.columns:
+            return status_map
+        for _, row in existing.iterrows():
+            st_val = str(row.get("Filing_Status", "")).strip()
+            if not st_val or st_val.lower() in ("nan", "none", "—", "-"):
+                continue
+            raw_mk = str(row.get("Month_Key", "")).strip()
+            raw_ml = str(row.get("Month", "")).strip()
+            if raw_mk.upper() == "TOTAL" or raw_ml.lower().startswith("total"):
+                continue
+            if raw_mk and raw_mk.lower() != "nan":
+                status_map[raw_mk] = st_val
+                parsed_dt = pd.to_datetime(raw_mk, errors="coerce")
+                if pd.notna(parsed_dt):
+                    status_map[parsed_dt.strftime("%Y-%m")] = st_val
+            if raw_ml and raw_ml.lower() != "nan":
+                status_map[raw_ml] = st_val
+                parsed_ml = pd.to_datetime(raw_ml, errors="coerce")
+                if pd.notna(parsed_ml):
+                    status_map[parsed_ml.strftime("%Y-%m")] = st_val
+    except Exception:
+        pass
+    return status_map
+
+def build_monthly_gst_summary(df_sales, status_map=None):
     if df_sales is None or df_sales.empty:
         return pd.DataFrame(columns=gst_summary_cols)
 
@@ -84,7 +113,16 @@ def build_monthly_gst_summary(df_sales):
 
     grp["Total_GST_Payable"] = (grp["CGST"] + grp["SGST"] + grp["IGST"]).round(2)
     grp["Net_Bank_Received"] = (grp["Total_Invoice_Value"] - grp["TDS_Deducted_PDL"] - grp["GST_Pending_PDL"]).round(2)
-    grp["Filing_Status"] = "Pending"
+
+    active_status_map = status_map if status_map is not None else st.session_state.get("gst_status_map", {})
+    def _resolve_status(r):
+        mk = str(r["Month_Key"]).strip()
+        ml = str(r["Month"]).strip()
+        val = active_status_map.get(mk) or active_status_map.get(ml) or "Pending"
+        val_s = str(val).strip()
+        return val_s if val_s and val_s.lower() not in ("nan", "none", "—", "-") else "Pending"
+
+    grp["Filing_Status"] = grp.apply(_resolve_status, axis=1)
 
     for c in ["Taxable_Value", "CGST", "SGST", "IGST", "Total_GST_Payable", "Total_Invoice_Value", "TDS_Deducted_PDL", "Net_Bank_Received", "GST_Pending_PDL"]:
         grp[c] = grp[c].round(2)
@@ -92,20 +130,19 @@ def build_monthly_gst_summary(df_sales):
     grp = grp.sort_values("Month_Key", ascending=True).reset_index(drop=True)
     return grp[gst_summary_cols]
 
-def sync_monthly_gst_summary_to_sheet(df_sales):
-    """Syncs computed Monthly_GST_Summary table to the 'Monthly_GST_Summary' worksheet in Google Sheets."""
-    summary_df = build_monthly_gst_summary(df_sales)
-    if summary_df.empty:
+def sync_monthly_gst_summary_to_sheet(df_sales, status_overrides=None):
+    """Two-way syncs Monthly_GST_Summary between Dashboard and the 'Monthly_GST_Summary' Google Sheet tab."""
+    if df_sales is None or df_sales.empty:
         return False, "No sales invoices found to summarize."
     try:
-        # Preserve any manually updated Filing_Status from existing sheet if present
-        try:
-            existing = conn.read(worksheet="Monthly_GST_Summary", ttl=0)
-            if existing is not None and not existing.empty and "Month_Key" in existing.columns and "Filing_Status" in existing.columns:
-                status_map = dict(zip(existing["Month_Key"].astype(str), existing["Filing_Status"].astype(str)))
-                summary_df["Filing_Status"] = summary_df["Month_Key"].astype(str).map(lambda k: status_map.get(k, "Pending"))
-        except Exception:
-            pass
+        # Read latest statuses from Google Sheets so manual Sheet edits are always respected
+        merged_status_map = fetch_gst_status_map()
+        if status_overrides:
+            merged_status_map.update(status_overrides)
+
+        summary_df = build_monthly_gst_summary(df_sales, status_map=merged_status_map)
+        if summary_df.empty:
+            return False, "No sales invoices found to summarize."
 
         # Append Grand Total row for easy Google Sheets viewing
         tot_row = pd.DataFrame([{
@@ -125,6 +162,12 @@ def sync_monthly_gst_summary_to_sheet(df_sales):
         }])
         out_df = pd.concat([summary_df, tot_row], ignore_index=True)
         conn.update(worksheet="Monthly_GST_Summary", data=out_df)
+
+        # Keep Dashboard session status map in sync immediately
+        for _, r in summary_df.iterrows():
+            merged_status_map[str(r["Month_Key"]).strip()] = str(r["Filing_Status"]).strip()
+            merged_status_map[str(r["Month"]).strip()] = str(r["Filing_Status"]).strip()
+        st.session_state.gst_status_map = merged_status_map
         return True, "Monthly_GST_Summary synced to Google Sheets!"
     except Exception as e:
         return False, f"Google Sheet mein 'Monthly_GST_Summary' tab pehle banayein. ({e})"
@@ -215,13 +258,18 @@ if "db_initialized" not in st.session_state:
     st.session_state.sales_df = fetch_sheet_once("Sales", sales_cols)
     st.session_state.purch_df = fetch_sheet_once("Purchases", purch_cols)
     st.session_state.cat_df = fetch_sheet_once("Catalog", cat_cols)
+    st.session_state.gst_status_map = fetch_gst_status_map()
     st.session_state.db_initialized = True
+
+if "gst_status_map" not in st.session_state:
+    st.session_state.gst_status_map = fetch_gst_status_map()
 
 def force_refresh_db():
     st.cache_data.clear()
     st.session_state.sales_df = fetch_sheet_once("Sales", sales_cols)
     st.session_state.purch_df = fetch_sheet_once("Purchases", purch_cols)
     st.session_state.cat_df = fetch_sheet_once("Catalog", cat_cols)
+    st.session_state.gst_status_map = fetch_gst_status_map()
 
 sales_df = st.session_state.sales_df
 purch_df = st.session_state.purch_df
@@ -1200,6 +1248,27 @@ st.markdown("""
         font-weight: 800 !important;
         padding: 14px 14px !important;
     }
+    .gst-status-bar {
+        background: #ffffff;
+        border: 1px solid #c7d2fe;
+        border-left: 4px solid #10b981;
+        border-radius: 12px;
+        padding: 10px 16px;
+        margin-top: 8px;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+    }
+    .gst-status-bar-title {
+        font-size: 13px;
+        font-weight: 800;
+        color: #0f172a;
+    }
+    .gst-status-bar-sub {
+        font-size: 11.5px;
+        font-weight: 600;
+        color: #64748b;
+    }
     .b-plat-card {
         background: #ffffff;
         border: 1px solid #e2e8f0;
@@ -1908,13 +1977,55 @@ elif current_page == "Dashboard":
         st.markdown('<div style="height:8px;"></div>', unsafe_allow_html=True)
         if st.button("🔄 Sync Summary to Google Sheets", type="primary", use_container_width=True, key="sync_gst_sum_btn"):
             ok, msg = sync_monthly_gst_summary_to_sheet(sales_df)
-            if ok:
-                st.success(f"✅ {msg}")
-            else:
-                st.warning(f"⚠️ {msg}")
+            st.session_state.gst_flash_msg = ("success" if ok else "warning", msg)
+            st.rerun()
+
+    flash_msg = st.session_state.pop("gst_flash_msg", None)
+    if flash_msg:
+        if flash_msg[0] == "success":
+            st.success(f"✅ {flash_msg[1]}")
+        else:
+            st.warning(f"⚠️ {flash_msg[1]}")
 
     if not full_monthly_gst_df.empty:
         st.markdown(build_gst_summary_table_html(full_monthly_gst_df), unsafe_allow_html=True)
+
+        # Direct Dashboard control to update Filing Status (Pending <-> Filed) and auto-sync to Google Sheets
+        st.markdown('<div style="height:6px;"></div>', unsafe_allow_html=True)
+        st_c1, st_c2, st_c3, st_c4 = st.columns([3.8, 2.2, 2.0, 2.0])
+        with st_c1:
+            st.markdown(
+                '<div class="gst-status-bar">'
+                '<span style="font-size:18px;">✅</span>'
+                '<div>'
+                '<div class="gst-status-bar-title">Update GST Filing Status</div>'
+                '<div class="gst-status-bar-sub">Yahan Filed / Pending select karein → Google Sheet mein auto-update hoga</div>'
+                '</div></div>',
+                unsafe_allow_html=True
+            )
+        month_records = full_monthly_gst_df[["Month_Key", "Month", "Filing_Status"]].to_dict("records")
+        month_labels = [r["Month"] for r in month_records]
+        default_m_idx = next((i for i, r in enumerate(month_records) if "filed" not in str(r["Filing_Status"]).lower()), len(month_records) - 1)
+        with st_c2:
+            sel_m_label = st.selectbox("Select Month", month_labels, index=default_m_idx, key="dash_gst_month_sel")
+        sel_rec = next(r for r in month_records if r["Month"] == sel_m_label)
+        sel_m_key = str(sel_rec["Month_Key"]).strip()
+        cur_m_status = str(sel_rec["Filing_Status"]).strip()
+        cur_status_idx = 1 if "filed" in cur_m_status.lower() else 0
+        with st_c3:
+            sel_new_status = st.selectbox("Filing Status", ["Pending", "Filed"], index=cur_status_idx, key=f"dash_gst_stat_{sel_m_key}")
+        with st_c4:
+            st.markdown('<div style="height:28px;"></div>', unsafe_allow_html=True)
+            if st.button("💾 Save Status", type="primary", use_container_width=True, key="dash_gst_save_stat_btn"):
+                ok, msg = sync_monthly_gst_summary_to_sheet(
+                    sales_df,
+                    status_overrides={sel_m_key: sel_new_status, sel_m_label: sel_new_status}
+                )
+                if ok:
+                    st.session_state.gst_flash_msg = ("success", f"{sel_m_label} status '{sel_new_status}' update ho gaya (Dashboard + Google Sheet dono mein)!")
+                else:
+                    st.session_state.gst_flash_msg = ("warning", msg)
+                st.rerun()
     else:
         st.info("No invoices recorded yet. Create a PDL Tax Invoice or Standard Invoice to see your Monthly GST Summary here.")
 
