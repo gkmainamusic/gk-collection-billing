@@ -20,7 +20,8 @@ try:
 except ImportError:
     HAS_REPORTLAB = False
 
-st.set_page_config(page_title="BILLORA — Business Suite", page_icon="🟣", layout="wide", initial_sidebar_state="expanded")
+_app_page_icon = "logo.png" if os.path.exists("logo.png") else "🟣"
+st.set_page_config(page_title="GK FinDesk — GST, Tax & Multi-Business Suite", page_icon=_app_page_icon, layout="wide", initial_sidebar_state="expanded")
 
 # --- FAST GOOGLE SHEETS CONNECTION & SESSION CACHE (INSTANT SPEED) ---
 conn = st.connection("gsheets", type=GSheetsConnection)
@@ -362,6 +363,39 @@ def photo_data_uri(photo_b64):
     mime = "image/jpeg" if str(photo_b64).startswith("/9j/") else "image/png"
     return f"data:{mime};base64,{photo_b64}"
 
+@st.cache_data(show_spinner=False)
+def load_brand_logo_uri(logo_path="logo.png"):
+    """Loads local logo.png, trims outer whitespace cleanly if Pillow is available, and returns a data URI."""
+    if not os.path.exists(logo_path):
+        return ""
+    try:
+        with open(logo_path, "rb") as f:
+            raw = f.read()
+        try:
+            from PIL import Image, ImageChops
+            img = Image.open(io.BytesIO(raw)).convert("RGBA")
+            bg = Image.new("RGBA", img.size, (255, 255, 255, 255))
+            flat = Image.alpha_composite(bg, img).convert("RGB")
+            diff = ImageChops.difference(flat, Image.new("RGB", flat.size, (255, 255, 255)))
+            diff = diff.point(lambda p: 255 if p > 12 else 0)
+            bbox = diff.getbbox()
+            if bbox:
+                pad = 12
+                x0 = max(0, bbox[0] - pad)
+                y0 = max(0, bbox[1] - pad)
+                x1 = min(flat.width, bbox[2] + pad)
+                y1 = min(flat.height, bbox[3] + pad)
+                flat = flat.crop((x0, y0, x1, y1))
+            out = io.BytesIO()
+            flat.save(out, format="PNG", optimize=True)
+            b64 = base64.b64encode(out.getvalue()).decode()
+            return f"data:image/png;base64,{b64}"
+        except Exception:
+            b64 = base64.b64encode(raw).decode()
+            return f"data:image/png;base64,{b64}"
+    except Exception:
+        return ""
+
 def default_account_profile():
     return {
         "full_name": "Golap Gogoi",
@@ -517,7 +551,7 @@ if "saved_reports" not in st.session_state:
     st.session_state.saved_reports = []
 if "chat_history" not in st.session_state:
     st.session_state.chat_history = [
-        {"role": "assistant", "text": "Hello! I am the BILLORA AI Assistant. You can ask me about GSTR-1, GSTR-3B, PDL Royalty Invoices, or Rent RCM Self-Invoices."}
+        {"role": "assistant", "text": "Hello! I am the GK FinDesk AI Assistant. You can ask me about GSTR-1, GSTR-3B, PDL Royalty Invoices, or Rent RCM Self-Invoices."}
     ]
 
 # --- HELPER 1: PDL GST TAX INVOICE (HTML & PDF) ---
@@ -1654,9 +1688,17 @@ if _lock_enabled and not st.session_state.get("is_authenticated", False):
             if _lp_photo
             else '<div style="width:74px; height:74px; border-radius:50%; background:rgba(255,255,255,0.2); border:2px solid rgba(255,255,255,0.45); display:inline-flex; align-items:center; justify-content:center; font-size:32px; margin-bottom:10px;">🔐</div>'
         )
+        _brand_logo_uri = load_brand_logo_uri("logo.png")
+        _login_brand_html = (
+            f'<div style="display:inline-block; background:#ffffff; padding:8px 18px; border-radius:14px; box-shadow:0 4px 14px rgba(15,23,42,0.16); margin-bottom:14px;">'
+            f'<img src="{_brand_logo_uri}" style="max-height:54px; max-width:210px; display:block;" />'
+            f'</div><br>'
+            if _brand_logo_uri
+            else '<div style="font-size:12px; font-weight:800; letter-spacing:2px; opacity:0.9; margin-bottom:12px;">GK FINDESK • GST &amp; TAX SUITE</div>'
+        )
         _login_hdr_html = (
             '<div class="login-card-top">'
-            '<div style="font-size:11px; font-weight:800; letter-spacing:2px; opacity:0.85; margin-bottom:10px;">BILLORA BUSINESS SUITE</div>'
+            f'{_login_brand_html}'
             f'{_lp_avatar}'
             f'<div style="font-size:21px; font-weight:800; margin-top:2px;">Welcome back, {_lp_name}</div>'
             '<div style="font-size:12.5px; opacity:0.9; margin-top:4px;">Sign in with your Login ID &amp; Password to unlock dashboard</div>'
@@ -1664,7 +1706,7 @@ if _lock_enabled and not st.session_state.get("is_authenticated", False):
         )
         st.markdown(_login_hdr_html, unsafe_allow_html=True)
 
-        with st.form("billora_login_form", clear_on_submit=False):
+        with st.form("gkfindesk_login_form", clear_on_submit=False):
             in_login_id = st.text_input("Login ID / Email *", placeholder="Enter your Login ID")
             in_login_pwd = st.text_input("Password / PIN *", type="password", placeholder="Enter your Password")
             submit_login = st.form_submit_button("🔓 Unlock & Login", type="primary", use_container_width=True)
@@ -1707,12 +1749,21 @@ def nav_btn(label, target_page):
         st.rerun()
 
 with st.sidebar:
-    st.markdown("""
-    <div style="padding: 2px 10px 16px 10px; border-bottom: 1px solid #f1f5f9; margin-bottom: 8px;">
-        <div style="font-size: 21px; font-weight: 800; color: #4f46e5; letter-spacing: 0.4px;">BILLORA</div>
-        <div style="font-size: 9.5px; font-weight: 700; color: #94a3b8; letter-spacing: 1.5px;">BUSINESS SUITE</div>
-    </div>
-    """, unsafe_allow_html=True)
+    _sidebar_logo_uri = load_brand_logo_uri("logo.png")
+    if _sidebar_logo_uri:
+        st.markdown(
+            '<div style="padding: 4px 8px 14px 8px; border-bottom: 1px solid #f1f5f9; margin-bottom: 10px; text-align: center;">'
+            f'<img src="{_sidebar_logo_uri}" style="max-width: 185px; max-height: 92px; width: auto; height: auto; display: block; margin: 0 auto;" />'
+            '</div>',
+            unsafe_allow_html=True
+        )
+    else:
+        st.markdown("""
+        <div style="padding: 2px 10px 16px 10px; border-bottom: 1px solid #f1f5f9; margin-bottom: 8px;">
+            <div style="font-size: 21px; font-weight: 800; color: #4f46e5; letter-spacing: 0.4px;">GK FinDesk</div>
+            <div style="font-size: 9px; font-weight: 700; color: #64748b; letter-spacing: 1.2px;">GST, TAX &amp; BUSINESS SUITE</div>
+        </div>
+        """, unsafe_allow_html=True)
 
     nav_btn("⊞  Dashboard", "Dashboard")
     nav_btn("📖  Khata Book", "Khata Book")
@@ -2165,7 +2216,7 @@ elif current_page == "Dashboard":
             '<div class="welcome-banner">'
             '<div style="display:flex; justify-content:space-between; align-items:center;">'
             '<div>'
-            '<div style="font-size:18px; font-weight:800;">Welcome to Billoora!</div>'
+            '<div style="font-size:18px; font-weight:800;">Welcome to GK FinDesk!</div>'
             f'<div style="font-size:12.5px; opacity:0.92; margin-top:2px;">{sub_txt}</div>'
             '</div>'
             f'<div style="font-size:14px; font-weight:800; background:rgba(255,255,255,0.2); padding:4px 12px; border-radius:999px;">{setup_pct}%</div>'
@@ -2683,7 +2734,7 @@ elif current_page in ["Create Invoice", "Upload Invoice"]:
 # ==============================================================================
 elif current_page == "GSTR-1 Filing":
     st.markdown("### 📄 GSTR-1 Filing")
-    st.caption("Combine sales from Meesho, your Billoora invoices, and manual uploads into a single GSTR-1 return. Select one or more platforms below.")
+    st.caption("Combine sales from Meesho, your GK FinDesk invoices, and manual uploads into a single GSTR-1 return. Select one or more platforms below.")
 
     f1, f2, f3, f4 = st.columns([3, 3, 3, 1])
     filing_type = f1.selectbox("Type of Filing *", ["Monthly", "Quarterly"], key="g1_type")
@@ -2738,12 +2789,12 @@ elif current_page == "GSTR-1 Filing":
         st.markdown("""
         <div class="b-plat-card">
             <span class="pill-b2c">Invoices • MONTHLY</span>
-            <div style="font-weight:700; font-size:15.5px; margin-top:4px;">🏢 Billoora</div>
-            <div style="font-size:11.5px; color:#64748b; margin-top:4px;">Include sales invoices you've raised in Billoora during this period.</div>
+            <div style="font-weight:700; font-size:15.5px; margin-top:4px;">🏢 GK FinDesk</div>
+            <div style="font-size:11.5px; color:#64748b; margin-top:4px;">Include sales invoices you've raised in GK FinDesk during this period.</div>
         </div>
         """, unsafe_allow_html=True)
         with st.popover("📅 Select Date", use_container_width=True):
-            inc_billoora = st.checkbox("Include Billoora Google Sheet Invoices", value=True, key="g1_inc_b")
+            inc_findesk = st.checkbox("Include GK FinDesk Google Sheet Invoices", value=True, key="g1_inc_b")
             st.caption(f"Total Saved Invoices in DB: {len(sales_df)}")
 
     with c_man:
@@ -2751,7 +2802,7 @@ elif current_page == "GSTR-1 Filing":
         <div class="b-plat-card">
             <span class="pill-b2c">Upload • MONTHLY</span>
             <div style="font-weight:700; font-size:15.5px; margin-top:4px;">📄 Manual</div>
-            <div style="font-size:11.5px; color:#64748b; margin-top:4px;">Upload an Excel of sales that live outside Billoora or e-commerce.</div>
+            <div style="font-size:11.5px; color:#64748b; margin-top:4px;">Upload an Excel of sales that live outside GK FinDesk or e-commerce.</div>
         </div>
         """, unsafe_allow_html=True)
         with st.popover("⬆️ Upload Data", use_container_width=True):
@@ -2769,17 +2820,17 @@ elif current_page == "GSTR-1 Filing":
     if a_sales_file: dfs.append(standardize_b2c_df(parse_uploaded(a_sales_file), "Amazon", 1))
     if man_file: dfs.append(standardize_b2c_df(parse_uploaded(man_file), "Manual", 1))
 
-    # Separate Billoora invoices for selected Month/Year into B2B (PDL) and B2C
+    # Separate GK FinDesk invoices for selected Month/Year into B2B (PDL) and B2C
     b2b_rows = []
     b2b_grouped_json = {}
-    if inc_billoora and not sales_df.empty:
+    if inc_findesk and not sales_df.empty:
         s_g1 = sales_df.copy()
         s_g1["_dt"] = pd.to_datetime(s_g1["Date"], errors="coerce")
         s_g1 = s_g1[s_g1["_dt"].dt.strftime("%Y-%m") == target_ym_g1]
 
         is_pdl_mask = s_g1["Platform"].astype(str).str.contains("PDL|Phonographic", case=False, na=False)
         pdl_g1 = s_g1[is_pdl_mask]
-        b2c_billoora = s_g1[~is_pdl_mask]
+        b2c_findesk = s_g1[~is_pdl_mask]
 
         # Build B2B JSON & summary for PDL invoices
         for _, r in pdl_g1.iterrows():
@@ -2824,16 +2875,16 @@ elif current_page == "GSTR-1 Filing":
                 "Invoice Value (₹)": val
             })
 
-        # Add non-PDL Billoora invoices to B2C
-        if not b2c_billoora.empty:
+        # Add non-PDL GK FinDesk invoices to B2C
+        if not b2c_findesk.empty:
             db_temp = pd.DataFrame()
-            db_temp["Source"] = "Billoora"
-            db_temp["POS"] = b2c_billoora.apply(
+            db_temp["Source"] = "GK FinDesk"
+            db_temp["POS"] = b2c_findesk.apply(
                 lambda r: "27" if pd.to_numeric(r.get("IGST", 0), errors="coerce") > 0 else home_state_code,
                 axis=1
             )
-            db_temp["GST_Rate"] = pd.to_numeric(b2c_billoora["GST_Rate"], errors="coerce").fillna(3.0)
-            db_temp["Taxable_Value"] = pd.to_numeric(b2c_billoora["Taxable_Value"], errors="coerce").fillna(0.0)
+            db_temp["GST_Rate"] = pd.to_numeric(b2c_findesk["GST_Rate"], errors="coerce").fillna(3.0)
+            db_temp["Taxable_Value"] = pd.to_numeric(b2c_findesk["Taxable_Value"], errors="coerce").fillna(0.0)
             dfs.append(db_temp)
 
     b2b_entries = [{"ctin": ctin, "inv": invs} for ctin, invs in b2b_grouped_json.items()]
@@ -2913,7 +2964,7 @@ elif current_page == "GSTR-1 Filing":
 # ==============================================================================
 elif current_page == "GSTR-3B Filing":
     st.markdown("### 📑 GSTR-3B Filing")
-    st.caption("Outward supplies (Table 3.1/3.2) are re-computed from the same Meesho/Billoora/manual sources as GSTR-1. Eligible/ineligible ITC (Table 4) comes from the GSTR-2B JSON you download from the GST portal.")
+    st.caption("Outward supplies (Table 3.1/3.2) are re-computed from the same Meesho/GK FinDesk/manual sources as GSTR-1. Eligible/ineligible ITC (Table 4) comes from the GSTR-2B JSON you download from the GST portal.")
 
     f1, f2, f3, f4 = st.columns([3, 3, 3, 1])
     filing_type_3b = f1.selectbox("Type of Filing *", ["Monthly", "Quarterly"], key="g3_type")
@@ -2944,24 +2995,24 @@ elif current_page == "GSTR-3B Filing":
     else:
         tcs_s_3b, tcs_r_3b, tax_i_3b = None, None, None
 
-    chk_billoora_3b = st.checkbox("Billoora invoices (my own sales & PDL invoices)", value=True)
+    chk_findesk_3b = st.checkbox("GK FinDesk invoices (my own sales & PDL invoices)", value=True)
     chk_manual_3b = st.checkbox("Manual sales upload — Same template as GSTR-1's manual upload.")
     man_3b_file = st.file_uploader("Upload Manual Sales Excel", type=["xlsx", "csv"], key="3b_man") if chk_manual_3b else None
 
     gen_3b = st.button("📄 Generate GSTR-3B", type="primary")
 
-    if gen_3b or tcs_s_3b or chk_billoora_3b:
+    if gen_3b or tcs_s_3b or chk_findesk_3b:
         out_dfs = []
         if tcs_s_3b: out_dfs.append(standardize_b2c_df(parse_uploaded(tcs_s_3b), "Meesho", 1))
         if tcs_r_3b: out_dfs.append(standardize_b2c_df(parse_uploaded(tcs_r_3b), "Meesho Return", -1))
         if man_3b_file: out_dfs.append(standardize_b2c_df(parse_uploaded(man_3b_file), "Manual", 1))
-        if chk_billoora_3b and not sales_df.empty:
+        if chk_findesk_3b and not sales_df.empty:
             pos_series = sales_df.apply(
                 lambda r: "27" if ("PDL" in str(r.get("Platform", "")) or "Phonographic" in str(r.get("Platform", "")) or pd.to_numeric(r.get("IGST", 0), errors="coerce") > 0) else home_state_code,
                 axis=1
             )
             db_s = pd.DataFrame({
-                "Source": "Billoora",
+                "Source": "GK FinDesk",
                 "POS": pos_series,
                 "GST_Rate": pd.to_numeric(sales_df["GST_Rate"], errors="coerce").fillna(3.0),
                 "Taxable_Value": pd.to_numeric(sales_df["Taxable_Value"], errors="coerce").fillna(0.0)
@@ -3460,7 +3511,7 @@ elif current_page == "Connections":
     st.markdown('</div>', unsafe_allow_html=True)
 
 elif current_page == "Chat":
-    st.markdown("## 💬 Billoora AI Tax & E-Commerce Assistant")
+    st.markdown("## 💬 GK FinDesk AI Tax & E-Commerce Assistant")
     for msg in st.session_state.chat_history:
         st.chat_message(msg["role"]).write(msg["text"])
     q = st.chat_input("Ask about GSTR-1 JSON, HSN/SAC codes, Rent RCM, or PDL Royalty GST...")
